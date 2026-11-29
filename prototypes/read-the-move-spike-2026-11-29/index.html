@@ -1,0 +1,795 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 逐格對決＋猜敵人藏起來的 ? 好不好玩？ -->
+<!-- Date: 2026-11-29 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>讀招 Spike</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #120c1c; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script>
+'use strict';
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value });
+const STEP = 1 / 60;
+const W = 1280, H = 720;
+const PIXEL = false;            // HD UI; the figures and backdrop are pixel art drawn unsmoothed
+const FONT = '"Microsoft JhengHei","PingFang TC","Noto Sans TC","WenQuanYi Zen Hei",sans-serif';
+const TITLE = '讀招';
+const CONTROLS = ['滑鼠點卡片排招，或按 1 攻擊 · 2 防禦 · 3 破防 · 4 調息',
+  'Backspace 收回最後一招 · Enter 出招 · H 剋制表 · P 暫停 · M 靜音'];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
+let seed;
+function rng() {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = [];
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let VIEW = { s: 1, r: 1 };
+function fit() {
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = k, r = s * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * s) + 'px'; canvas.style.height = Math.round(H * s) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * s) / 2)) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = false;
+  VIEW = { s, r };
+}
+addEventListener('resize', fit); fit();
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center', bold = false) {
+  ctx.fillStyle = c; ctx.font = `${bold ? 'bold ' : ''}${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function textOut(s, x, y, size, c, align = 'center', o = '#1a1026') {
+  ctx.font = `bold ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(3, size / 6); ctx.strokeStyle = o; ctx.lineJoin = 'round';
+  ctx.strokeText(s, x, y); ctx.fillStyle = c; ctx.fillText(s, x, y);
+}
+function box(x, y, w, h, fill, edge = '#1a1026', lip = null) {
+  ctx.fillStyle = edge; ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+  ctx.fillStyle = fill; ctx.fillRect(x, y, w, h);
+  if (lip) { ctx.fillStyle = lip; ctx.fillRect(x, y, w, 3); }
+}
+
+// ---- Input ------------------------------------------------------------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code);
+const clicks = [];
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('pointerdown', e => {
+  startAudio();
+  const b = canvas.getBoundingClientRect();
+  clicks.push([(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]);
+});
+addEventListener('blur', () => down.clear());
+let hot = []; // clickable regions from the last draw: {x,y,w,h,id}
+function hotAt(x, y) { for (let i = hot.length - 1; i >= 0; i--) { const r = hot[i]; if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.id; } return null; }
+let mouse = [-1, -1];
+addEventListener('pointermove', e => { const b = canvas.getBoundingClientRect(); mouse = [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; });
+
+// ---- Audio ------------------------------------------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, slide = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+function noise(dur, vol = 0.25, hp = 800) {
+  if (!audio || muted) return;
+  const ac = audio.ac, n = Math.floor(ac.sampleRate * dur), b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (((i * 2654435761) >>> 0) / 4294967296 * 2 - 1) * (1 - i / n);
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = b; f.type = 'highpass'; f.frequency.value = hp; g.gain.value = vol;
+  s.connect(f).connect(g).connect(audio.out); s.start();
+}
+const SFX = {
+  place() { tone(520, 0.06, 'square', 0.12); },
+  unplace() { tone(300, 0.06, 'square', 0.1); },
+  deny() { tone(140, 0.12, 'sawtooth', 0.15); },
+  go() { tone(330, 0.08, 'square', 0.15); setTimeout(() => tone(495, 0.12, 'square', 0.15), 0); },
+  slash() { noise(0.12, 0.25, 1500); tone(880, 0.1, 'sawtooth', 0.1, 0.4); },
+  block() { tone(1200, 0.15, 'triangle', 0.25, 0.7); noise(0.05, 0.2, 3000); },
+  crush() { noise(0.25, 0.35, 200); tone(110, 0.25, 'square', 0.3, 0.5); },
+  whiff() { noise(0.08, 0.12, 2500); },
+  reveal() { tone(660, 0.07, 'triangle', 0.15); },
+  lie() { tone(400, 0.1, 'square', 0.15); tone(300, 0.2, 'square', 0.12); },
+  win() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.18 + i * 0.05, 'square', 0.15)); },
+  lose() { tone(330, 0.5, 'sawtooth', 0.2, 0.3); },
+};
+
+// ===================== Pixel art: figures drawn from a skeleton ===========================
+const CW = 80, CHH = 80, PX = 4; // figure buffer (art px) and its scale on screen
+const rgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const cl = v => Math.max(0, Math.min(255, Math.round(v)));
+function pal(hex) { // hue-shifted ramp: light warms toward yellow, shade cools toward purple
+  const [r, g, b] = rgb(hex);
+  return { hi: [cl(r * 1.12 + 28), cl(g * 1.1 + 24), cl(b * 1.0 + 10)], base: [r, g, b],
+    sh: [cl(r * 0.66 + 10), cl(g * 0.58 + 4), cl(b * 0.72 + 30)] };
+}
+function dim(p, k = 0.78) { const f = c => [cl(c[0] * k), cl(c[1] * k), cl(c[2] * k + 8)]; return { hi: f(p.hi), base: f(p.base), sh: f(p.sh) }; }
+class Pix {
+  constructor() { this.a = new Array(CW * CHH).fill(null); }
+  set(x, y, c) { x |= 0; y |= 0; if (x >= 0 && y >= 0 && x < CW && y < CHH) this.a[y * CW + x] = c; }
+  get(x, y) { return (x >= 0 && y >= 0 && x < CW && y < CHH) ? this.a[y * CW + x] : null; }
+}
+function shadeOf(p, nx, ny) { const d = nx * 0.55 + ny * 0.83; return d > 0.32 ? p.sh : d < -0.5 ? p.hi : p.base; }
+function ell(P, cx, cy, rx, ry, p) {
+  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+    const dx = (x + 0.5 - cx) / rx, dy = (y + 0.5 - cy) / ry;
+    if (dx * dx + dy * dy <= 1) P.set(x, y, shadeOf(p, dx, dy));
+  }
+}
+function cap(P, a, b, r0, r1, p) { // tapered capsule a->b with radius r0->r1, lit by its normals
+  const minx = Math.floor(Math.min(a[0], b[0]) - Math.max(r0, r1) - 1), maxx = Math.ceil(Math.max(a[0], b[0]) + Math.max(r0, r1) + 1);
+  const miny = Math.floor(Math.min(a[1], b[1]) - Math.max(r0, r1) - 1), maxy = Math.ceil(Math.max(a[1], b[1]) + Math.max(r0, r1) + 1);
+  const vx = b[0] - a[0], vy = b[1] - a[1], L2 = vx * vx + vy * vy || 1;
+  for (let y = miny; y <= maxy; y++) for (let x = minx; x <= maxx; x++) {
+    const px = x + 0.5, py = y + 0.5;
+    const t = Math.max(0, Math.min(1, ((px - a[0]) * vx + (py - a[1]) * vy) / L2));
+    const cx = a[0] + vx * t, cy = a[1] + vy * t, r = r0 + (r1 - r0) * t;
+    const dx = px - cx, dy = py - cy;
+    if (dx * dx + dy * dy <= r * r) P.set(x, y, shadeOf(p, dx / r, dy / r));
+  }
+}
+function poly(P, pts, p, flat = false) {
+  const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+  const x0 = Math.floor(Math.min(...xs)), x1 = Math.ceil(Math.max(...xs)), y0 = Math.floor(Math.min(...ys)), y1 = Math.ceil(Math.max(...ys));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2 || 1, ry = (y1 - y0) / 2 || 1;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const px = x + 0.5, py = y + 0.5; let ins = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) ins = !ins;
+    }
+    if (ins) P.set(x, y, flat ? p.base : shadeOf(p, (px - cx) / rx, (py - cy) / ry));
+  }
+}
+function line(P, a, b, c) { const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])) || 1; for (let i = 0; i <= n; i++) P.set(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, c); }
+function bend(a, b, len, prefer) { // two-bone joint between a and b; prefer(x,y) scores the side
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, h = d < len ? Math.sqrt(len * len / 4 - d * d / 4) : 0;
+  const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, nx = -(b[1] - a[1]) / d, ny = (b[0] - a[0]) / d;
+  const c1 = [mx + nx * h, my + ny * h], c2 = [mx - nx * h, my - ny * h];
+  return prefer(c1) >= prefer(c2) ? c1 : c2;
+}
+function outline(P) { // colored outline: each edge pixel takes a dark, purple-shifted tone of its neighbour
+  const out = P.a.slice();
+  for (let y = 0; y < CHH; y++) for (let x = 0; x < CW; x++) {
+    if (P.get(x, y)) continue;
+    const n = P.get(x + 1, y) || P.get(x - 1, y) || P.get(x, y + 1) || P.get(x, y - 1);
+    if (n) out[y * CW + x] = [cl(n[0] * 0.3 + 26), cl(n[1] * 0.22 + 12), cl(n[2] * 0.32 + 42)];
+  }
+  P.a = out;
+}
+function toCanvas(P, flash = 0) {
+  const c = document.createElement('canvas'); c.width = CW; c.height = CHH;
+  const g = c.getContext('2d'), im = g.createImageData(CW, CHH);
+  P.a.forEach((v, i) => { if (!v) return; const k = flash; im.data[i * 4] = cl(v[0] + (255 - v[0]) * k); im.data[i * 4 + 1] = cl(v[1] + (255 - v[1]) * k); im.data[i * 4 + 2] = cl(v[2] + (255 - v[2]) * k); im.data[i * 4 + 3] = 255; });
+  g.putImageData(im, 0, 0); return c;
+}
+
+// Poses for a figure facing right, feet on y=74. hip, neck, head, back hand, front hand,
+// back foot, front foot, weapon angle (radians; 0 points forward).
+const POSES = {
+  idle:   { hip: [38, 50], neck: [39, 35], head: [40, 27], bh: [31, 49], fh: [48, 47], bf: [31, 74], ff: [46, 74], wa: 2.55 },
+  windup: { hip: [36, 51], neck: [34, 36], head: [34, 28], bh: [27, 46], fh: [29, 40], bf: [31, 74], ff: [47, 74], wa: -2.3 },
+  attack: { hip: [44, 52], neck: [50, 38], head: [53, 31], bh: [35, 46], fh: [64, 40], bf: [28, 74], ff: [58, 74], wa: -0.1 },
+  guard:  { hip: [36, 51], neck: [36, 37], head: [36, 29], bh: [42, 41], fh: [47, 37], bf: [29, 74], ff: [44, 74], wa: -1.45 },
+  brk:    { hip: [42, 56], neck: [52, 46], head: [56, 40], bh: [46, 54], fh: [59, 51], bf: [27, 74], ff: [56, 74], wa: 2.8 },
+  hurt:   { hip: [34, 51], neck: [28, 38], head: [25, 31], bh: [21, 46], fh: [36, 48], bf: [32, 74], ff: [42, 74], wa: 2.3 },
+  rest:   { hip: [38, 60], neck: [40, 46], head: [41, 38], bh: [33, 61], fh: [47, 60], bf: [31, 74], ff: [46, 74], wa: 1.45 },
+};
+const KINDS = {
+  hero: { name: '緋 · 劍士', skin: '#f2c0a0', hair: '#e8457a', top: '#3a3f6e', pants: '#59607a', boots: '#8a2f3c', accent: '#2fb5a8', metal: '#d8e2ee', torso: 5.2, limb: 2.3, head: 6.6, scale: 1 },
+  berserker: { name: '狂戰士', skin: '#c8643c', hair: '#3a2a26', top: '#5a3a2a', pants: '#6a4a36', boots: '#3a2a26', accent: '#c9b27a', metal: '#b8c0c8', torso: 7.6, limb: 3.3, head: 6.2, scale: 1.1 },
+  shield: { name: '盾兵', skin: '#e0b090', hair: '#7a8aa0', top: '#4a6a9a', pants: '#3a4660', boots: '#2a3248', accent: '#d84a3a', metal: '#9aa8bc', torso: 6.2, limb: 2.7, head: 6.2, scale: 1.04 },
+  trickster: { name: '騙子', skin: '#e8e0d0', hair: '#6a3f8a', top: '#57307a', pants: '#3a2450', boots: '#2a1a3a', accent: '#e8b43a', metal: '#c8d0dc', torso: 5.6, limb: 2.3, head: 6.4, scale: 1 },
+};
+function buildFigure(kind, poseName, bob) {
+  const K = KINDS[kind], P = new Pix(), S = K.scale;
+  const base = POSES[poseName];
+  const T = pt => [40 + (pt[0] - 40) * S, 74 + (pt[1] - 74) * S + (pt[1] < 70 ? bob : 0)];
+  const j = {}; for (const k in base) j[k] = k === 'wa' ? base[k] : T(base[k]);
+  const skin = pal(K.skin), hair = pal(K.hair), top = pal(K.top), pants = pal(K.pants), boots = pal(K.boots), acc = pal(K.accent), metal = pal(K.metal);
+  const sh = [j.neck[0] - 2.5 * S, j.neck[1] + 2.5], fsh = [j.neck[0] + 2 * S, j.neck[1] + 2.5];
+  const legL = 26 * S, armL = 15 * S;
+  const knee = (hip, foot) => bend(hip, foot, legL, q => q[0]);
+  const elbow = (s, h) => bend(s, h, armL, q => q[1] * 2 - q[0] * 0.3);
+  const drawLeg = (hip, foot, dark) => {
+    const k = knee(hip, foot), pp = dark ? dim(pants) : pants, bb = dark ? dim(boots) : boots;
+    cap(P, hip, k, K.limb * 1.25, K.limb * 1.05, pp); cap(P, k, foot, K.limb * 1.05, K.limb * 0.95, bb);
+    ell(P, foot[0] + 1.8, foot[1] - 1.2, K.limb * 1.5, K.limb * 0.85, bb);
+  };
+  const drawArm = (s, h, dark, sleeve) => {
+    const e = elbow(s, h), sk = dark ? dim(skin) : skin, sl = dark ? dim(sleeve) : sleeve;
+    cap(P, s, e, K.limb * 1.05, K.limb * 0.95, sl); cap(P, e, h, K.limb * 0.95, K.limb * 0.85, sk);
+    ell(P, h[0], h[1], K.limb * 1.05, K.limb * 1.05, kind === 'hero' ? (dark ? dim(top) : top) : sk);
+  };
+  const weaponDir = [Math.cos(j.wa), Math.sin(j.wa)];
+  // back limbs
+  drawLeg(j.hip, j.bf, true);
+  if (kind === 'trickster') { const d = [j.bh[0] + 6, j.bh[1] - 4]; cap(P, j.bh, d, 1.1, 0.6, dim(metal)); }
+  drawArm(sh, j.bh, true, kind === 'trickster' ? top : kind === 'hero' ? top : kind === 'shield' ? top : skin);
+  // cloak / scarf behind the body
+  if (kind === 'hero') { cap(P, [j.neck[0] - 1, j.neck[1] + 1], [j.neck[0] - 13, j.neck[1] + 9 - bob], 2.6, 1.2, acc); }
+  if (kind === 'trickster') poly(P, [[j.neck[0] - 5, j.neck[1]], [j.neck[0] + 5, j.neck[1]], [j.hip[0] + 10, j.hip[1] + 10], [j.hip[0] - 13, j.hip[1] + 12]], top);
+  // torso
+  cap(P, j.hip, j.neck, K.torso * 0.95, K.torso, top);
+  const belt = kind === 'berserker' ? acc : kind === 'hero' ? pal('#8a2f3c') : kind === 'shield' ? pal('#c9a24a') : acc;
+  cap(P, [j.hip[0] - K.torso + 1, j.hip[1] - 1], [j.hip[0] + K.torso - 1, j.hip[1] - 1], 1.1, 1.1, belt);
+  if (kind === 'berserker') { ell(P, j.neck[0] + 1, j.neck[1] + 6, K.torso * 0.75, 4, skin); cap(P, [j.neck[0] - 6, j.neck[1] + 2], [j.hip[0] + 6, j.hip[1] - 3], 1.2, 1.2, acc); }
+  if (kind === 'shield') { ell(P, sh[0] + 1, sh[1] - 1, 4, 3, metal); }
+  if (kind === 'hero') { cap(P, [j.neck[0] - 3, j.neck[1] + 1], [j.neck[0] + 4, j.neck[1] + 1], 2, 2, acc); ell(P, j.neck[0] + 2, j.neck[1] + 7, 2.2, 1.6, pal('#f0c048')); }
+  // head
+  const hx = j.head[0], hy = j.head[1], hr = K.head;
+  if (kind === 'hero') {
+    cap(P, [hx - 4, hy - 2], [hx - 10, hy + 9 + bob * 0.5], 3.4, 1.4, hair);       // ponytail
+    ell(P, hx, hy, hr, hr, skin);
+    ell(P, hx - 1, hy - 2.5, hr + 0.8, hr * 0.78, hair);                            // hair cap
+    cap(P, [hx + 1, hy - 5], [hx + 5.5, hy - 0.5], 2.2, 1, hair);                   // bangs
+    cap(P, [hx - 5, hy - 1], [hx - 5, hy + 5], 2, 1.2, hair);                        // side lock
+    P.set(hx + 3, hy, [40, 30, 70]); P.set(hx + 3, hy + 1, [40, 30, 70]); P.set(hx + 4, hy, [120, 200, 255]);
+    P.set(hx + 4, hy + 3, [200, 100, 110]);
+    ell(P, hx - 3, hy - 6, 1.4, 1.4, pal('#f0c048'));                               // hair pin
+  } else if (kind === 'berserker') {
+    ell(P, hx, hy, hr, hr, skin);
+    ell(P, hx - 0.5, hy - 2.5, hr + 0.6, hr * 0.7, metal);
+    cap(P, [hx - 4, hy - 5], [hx - 9, hy - 12], 1.8, 0.7, pal('#efe2c0'));
+    cap(P, [hx + 3, hy - 5], [hx + 7, hy - 12], 1.8, 0.7, pal('#efe2c0'));
+    P.set(hx + 3, hy + 1, [255, 70, 50]); P.set(hx + 4, hy + 1, [255, 160, 80]);
+    cap(P, [hx - 1, hy + 4], [hx + 5, hy + 4], 1.2, 1.2, hair);                     // beard line
+  } else if (kind === 'shield') {
+    ell(P, hx, hy, hr, hr, metal);
+    cap(P, [hx + 1, hy], [hx + 6, hy], 0.8, 0.8, { hi: [30, 26, 50], base: [30, 26, 50], sh: [30, 26, 50] }); // visor slit
+    cap(P, [hx - 2, hy - hr], [hx - 8, hy - hr - 3 + bob], 1.6, 1, acc);           // plume
+  } else {
+    ell(P, hx - 1, hy - 0.5, hr + 1.2, hr + 1, hair);                               // hood
+    ell(P, hx + 2, hy + 0.5, hr * 0.62, hr * 0.75, pal('#f4efe6'));                 // mask
+    P.set(hx + 2, hy, [40, 20, 60]); P.set(hx + 5, hy, [40, 20, 60]);
+    P.set(hx + 3, hy + 3, [200, 60, 90]); P.set(hx + 4, hy + 3, [200, 60, 90]);
+  }
+  // front limbs
+  drawLeg(j.hip, j.ff, false);
+  drawArm(fsh, j.fh, false, kind === 'berserker' ? skin : top);
+  // weapon
+  const W0 = j.fh;
+  if (kind === 'hero') {
+    let p0 = [W0[0] - weaponDir[0] * 3, W0[1] - weaponDir[1] * 3], a = j.wa;
+    cap(P, p0, [W0[0] + weaponDir[0] * 1, W0[1] + weaponDir[1] * 1], 1, 1, pal('#3a2a3a'));
+    ell(P, W0[0] + weaponDir[0] * 2, W0[1] + weaponDir[1] * 2, 1.6, 1.6, pal('#f0c048'));
+    let q = [W0[0] + weaponDir[0] * 3, W0[1] + weaponDir[1] * 3];
+    for (let i = 0; i < 9; i++) { a += 0.045; const n = [q[0] + Math.cos(a) * 3, q[1] + Math.sin(a) * 3]; cap(P, q, n, 1.5 - i * 0.08, 1.4 - i * 0.08, metal); q = n; }
+  } else if (kind === 'berserker') {
+    const end = [W0[0] + weaponDir[0] * 20, W0[1] + weaponDir[1] * 20], st = [W0[0] - weaponDir[0] * 5, W0[1] - weaponDir[1] * 5];
+    cap(P, st, end, 1.3, 1.3, pal('#7a4a2a'));
+    const nx = -weaponDir[1], ny = weaponDir[0], e2 = [W0[0] + weaponDir[0] * 14, W0[1] + weaponDir[1] * 14];
+    poly(P, [[e2[0], e2[1]], [end[0], end[1]], [end[0] + nx * 9 + weaponDir[0] * 2, end[1] + ny * 9 + weaponDir[1] * 2], [e2[0] + nx * 8 - weaponDir[0] * 2, e2[1] + ny * 8 - weaponDir[1] * 2]], metal);
+  } else if (kind === 'shield') {
+    const c = [j.fh[0] + 3, j.fh[1] + 2], hw = 6.5 * S, hh = 12 * S;
+    poly(P, [[c[0] - hw, c[1] - hh], [c[0] + hw, c[1] - hh], [c[0] + hw, c[1] + hh * 0.6], [c[0], c[1] + hh], [c[0] - hw, c[1] + hh * 0.6]], pal('#4a6a9a'));
+    poly(P, [[c[0] - hw + 2, c[1] - hh + 2], [c[0] + hw - 2, c[1] - hh + 2], [c[0] + hw - 2, c[1] + hh * 0.55], [c[0], c[1] + hh - 2.5], [c[0] - hw + 2, c[1] + hh * 0.55]], pal('#c9a24a'));
+    poly(P, [[c[0] - hw + 3.5, c[1] - hh + 3.5], [c[0] + hw - 3.5, c[1] - hh + 3.5], [c[0] + hw - 3.5, c[1] + hh * 0.5], [c[0], c[1] + hh - 4.5], [c[0] - hw + 3.5, c[1] + hh * 0.5]], pal('#4a6a9a'));
+    cap(P, [c[0], c[1] - 6], [c[0], c[1] + 5], 1.2, 1.2, acc); cap(P, [c[0] - 3, c[1] - 2], [c[0] + 3, c[1] - 2], 1.2, 1.2, acc);
+  } else {
+    const d = [W0[0] + weaponDir[0] * 8, W0[1] + weaponDir[1] * 8];
+    cap(P, W0, d, 1.2, 0.5, metal); ell(P, W0[0], W0[1], 1.4, 1.4, acc);
+  }
+  outline(P);
+  return P;
+}
+const figCache = new Map();
+function figure(kind, pose, bob, flash) {
+  const key = kind + pose + bob + (flash ? 'w' : '');
+  if (!figCache.has(key)) figCache.set(key, toCanvas(buildFigure(kind, pose, bob), flash ? 0.85 : 0));
+  return figCache.get(key);
+}
+function drawFigure(kind, pose, bob, x, feetY, flip, flash = false, rot = 0, alpha = 1) {
+  const c = figure(kind, pose, bob, flash);
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(x, feetY); if (rot) ctx.rotate(rot);
+  ctx.scale(flip ? -PX : PX, PX); ctx.drawImage(c, -40, -74); ctx.restore();
+}
+
+// ---- Icons (12x12 pixel maps) --------------------------------------------------------------
+const IPAL = { k: '#1a1026', w: '#f4f1e8', g: '#f0b541', b: '#3b6fc4', y: '#f0b541', r: '#e8413a', s: '#9aa8bc', p: '#c89ae8' };
+const ICON_MAPS = {
+  ATK: ['..........kk', '.........kwk', '........kwk.', '.......kwk..', '......kwk...', '..k..kwk....', '..kkkwk.....', '...kgk......', '..kgkkk.....', '.kgk..k.....', 'kgk.........', 'kk..........'],
+  HVY: ['.........kkk', '........kwwk', '.......kwwk.', '......kwwk..', '.....kwwk...', '.k..kwwk....', '.kkkwwk.....', '..kkwk......', '.krkkkk.....', 'krk...k.....', 'rk..........', 'k...........'],
+  DEF: ['..kkkkkkkk..', '.kwwwwwwwwk.', '.kwbbbbbbwk.', '.kwbbwwbbwk.', '.kwbbwwbbwk.', '.kwbwwwwbwk.', '.kwbbwwbbwk.', '..kwbwwbwk..', '..kwbbbbwk..', '...kwbbwk...', '....kwwk....', '.....kk.....'],
+  BRK: ['..kkkkkkkk..', '.kwwwwkwwwk.', '.kwyyyykywk.', '.kwyyykyywk.', '.kwyykyyywk.', '.kwyyykyywk.', '.kwyyyykywk.', '..kwyykywk..', '..kwyykywk..', '...kwkywk...', '....kwwk....', '.....kk.....'],
+  REST: ['............', '.kkkkk......', '.kwwwk......', '...kwk......', '..kwk.kkkk..', '.kwwwkkwwk..', '.kkkkk.kwk..', '......kwk.kk', '......kwwkwk', '......kkk.kk', '..........kk', '............'],
+  Q: ['...kkkkk....', '..kwwwwwk...', '.kwwkkkwwk..', '.kwk...kwk..', '..k...kwwk..', '.....kwwk...', '....kwwk....', '....kwk.....', '.....k......', '....kkk.....', '....kwk.....', '....kkk.....'],
+};
+const ICONS = {};
+for (const k in ICON_MAPS) {
+  const c = document.createElement('canvas'); c.width = 12; c.height = 12; const g = c.getContext('2d');
+  ICON_MAPS[k].forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.') { g.fillStyle = IPAL[ch]; g.fillRect(x, y, 1, 1); } }));
+  ICONS[k] = c;
+}
+function icon(k, x, y, s) { ctx.drawImage(ICONS[k], x, y, 12 * s, 12 * s); }
+
+// ---- Backdrop (320x180 pixel art, drawn once) --------------------------------------------
+const BG = (() => {
+  const c = document.createElement('canvas'); c.width = 320; c.height = 180; const g = c.getContext('2d');
+  const r = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+  const sky = ['#1e1436', '#2b1a48', '#43215a', '#6a2a62', '#9a3a62', '#c95a5a', '#e8865a'];
+  sky.forEach((col, i) => { r(0, i * 13, 320, 13, col); if (sky[i + 1]) for (let yy = 0; yy < 4; yy++) for (let xx = 0; xx < 320; xx++) if ((yy === 0 && xx % 4 === 0) || (yy === 1 && xx % 2 === 0) || (yy === 2 && xx % 4 !== 2) || yy === 3 && xx % 8 !== 4) r(xx, i * 13 + 9 + yy, 1, 1, sky[i + 1]); });
+  [[18, 8], [52, 18], [96, 6], [140, 14], [205, 9], [244, 25], [300, 5], [36, 32], [270, 40], [176, 28], [120, 36]].forEach(([a, b], i) => r(a, b, 1, 1, i % 3 ? '#c8b8e8' : '#fff4d0'));
+  for (let yy = -11; yy <= 11; yy++) for (let xx = -11; xx <= 11; xx++) { const d = xx * xx + yy * yy; if (d <= 121) r(258 + xx, 40 + yy, 1, 1, d > 90 ? '#f0c878' : '#ffe6a8'); }
+  r(252, 35, 4, 2, '#f0c878'); r(262, 44, 3, 2, '#f0c878');
+  for (let x = 0; x < 320; x++) { const h1 = Math.round(84 + 10 * Math.sin(x / 21) + 6 * Math.sin(x / 8 + 1)); r(x, h1, 1, 180 - h1, '#4a2452'); }
+  // castle silhouette
+  [[40, 64, 10, 30], [52, 72, 24, 22], [78, 58, 9, 36], [206, 66, 8, 30], [216, 74, 30, 20], [248, 60, 10, 34]].forEach(([x, y, w, h]) => { r(x, y, w, h, '#2e1838'); for (let i = 0; i < w; i += 3) r(x + i, y - 2, 2, 2, '#2e1838'); });
+  [[82, 66], [82, 74], [252, 68], [228, 80], [60, 80]].forEach(([x, y]) => r(x, y, 1, 2, '#f0b541'));
+  for (let x = 0; x < 320; x++) { const h2 = Math.round(108 + 6 * Math.sin(x / 15 + 2) + 3 * Math.sin(x / 5)); r(x, h2, 1, 180 - h2, '#2a1832'); }
+  r(0, 140, 320, 40, '#3a2630');
+  for (let x = 0; x < 320; x += 6) { r(x, 140, 6, 3, '#5b7a3c'); r(x + 1, 143, 2, 1, '#5b7a3c'); r(x + 4, 142, 1, 2, '#3f5a2a'); }
+  for (let y = 148; y < 180; y += 5) for (let x = (y % 2) * 4; x < 320; x += 9) r(x, y, 3, 1, '#2a1a24');
+  return c;
+})();
+
+// ===================== The game ===========================================================
+const ACT = { ATK: '攻擊', DEF: '防禦', BRK: '破防', REST: '調息' };
+const ENEMY = {
+  berserker: { hint: '嗜血：很少防守，從不連續防禦兩次', hidden: 1 },
+  shield: { hint: '穩重：常防禦。防禦之後……會怎樣？', hidden: 1 },
+  trickster: { hint: '狡詐：三招從不重複，但說的話不全可信', hidden: 2 },
+};
+const ORDER = ['berserker', 'shield', 'trickster'];
+const cost = a => a === 'ATK' ? tune.cost_atk : a === 'DEF' ? tune.cost_def : a === 'BRK' ? tune.cost_brk : 0;
+function pick(w) { let s = 0; for (const k in w) s += w[k]; let x = rng() * s; for (const k in w) { x -= w[k]; if (x < 0) return k; } return Object.keys(w)[0]; }
+
+function genIntents() {
+  const kind = state.enemy.kind; let prev = state.enemyPrev; const acts = [];
+  for (let i = 0; i < 3; i++) {
+    let a, heavy = false;
+    if (kind === 'berserker') { a = pick({ ATK: 6, BRK: 2.5, DEF: 1.5 }); if (a === 'DEF' && prev === 'DEF') a = 'ATK'; }
+    else if (kind === 'shield') { if (prev === 'DEF') { a = 'ATK'; heavy = true; } else a = pick({ DEF: 5.5, BRK: 2.5, ATK: 2 }); }
+    else a = null;
+    acts.push({ a, heavy }); prev = a;
+  }
+  if (kind === 'trickster') { const p = ['ATK', 'DEF', 'BRK']; for (let i = 2; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; } p.forEach((a, i) => acts[i].a = a); }
+  const hidden = new Set(); const want = ENEMY[kind].hidden;
+  while (hidden.size < want) hidden.add(Math.floor(rng() * 3));
+  return acts.map((x, i) => {
+    const o = { a: x.a, heavy: x.heavy, hidden: hidden.has(i), shown: x.a, lie: false, revealed: false };
+    if (!o.hidden && kind === 'trickster' && rng() < tune.lie_chance) { const others = ['ATK', 'DEF', 'BRK'].filter(b => b !== x.a); o.shown = others[Math.floor(rng() * 2)]; o.lie = true; }
+    return o;
+  });
+}
+
+function resolveBeat(p, e) {
+  const eAtk = e.heavy ? tune.heavy_dmg : tune.atk_dmg; const ea = e.a;
+  if (p === 'ATK') {
+    if (ea === 'ATK') return { pd: eAtk, ed: tune.atk_dmg, label: e.heavy ? '對砍（重擊）' : '對砍', out: 'trade', sfx: 'slash' };
+    if (ea === 'DEF') return { pd: tune.counter_dmg, ed: 0, label: '被格擋反擊', out: 'loss', sfx: 'block' };
+    return { pd: 0, ed: tune.atk_dmg, label: '打斷！', out: 'win', sfx: 'slash' };
+  }
+  if (p === 'DEF') {
+    if (ea === 'ATK') return e.heavy ? { pd: tune.heavy_chip, ed: 0, label: '硬擋重擊', out: 'trade', sfx: 'block' } : { pd: 0, ed: tune.counter_dmg, label: '格擋反擊！', out: 'win', sfx: 'block' };
+    if (ea === 'DEF') return { pd: 0, ed: 0, label: '對峙', out: 'even', sfx: 'whiff' };
+    return { pd: tune.brk_dmg, ed: 0, label: '被破防', out: 'loss', sfx: 'crush' };
+  }
+  if (p === 'BRK') {
+    if (ea === 'ATK') return { pd: eAtk, ed: 0, label: '被打斷', out: 'loss', sfx: 'slash' };
+    if (ea === 'DEF') return { pd: 0, ed: tune.brk_dmg, label: '破防！', out: 'win', sfx: 'crush' };
+    return { pd: 0, ed: 0, label: '相抵', out: 'even', sfx: 'block' };
+  }
+  if (ea === 'ATK') return { pd: eAtk, ed: 0, label: '挨打', out: 'loss', sfx: 'slash' };
+  if (ea === 'DEF') return { pd: 0, ed: 0, label: '喘口氣', out: 'even', sfx: 'whiff' };
+  return { pd: tune.brk_chip, ed: 0, label: '被撞', out: 'loss', sfx: 'crush' };
+}
+
+let scene, state;
+function reset(only) {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    t: 0, order: only ? [only] : ORDER.slice(), idx: 0,
+    php: tune.player_hp, pmax: tune.player_hp, pst: tune.stamina_max,
+    stats: { beats: 0, win: 0, loss: 0, trade: 0, even: 0, guessed: 0, guessedRight: 0 },
+    score: 0, gained: '', help: false, fx: [], shake: 0,
+  };
+  startFight();
+}
+function startFight() {
+  const kind = state.order[state.idx];
+  state.enemy = { kind, hp: tune['hp_' + kind], max: tune['hp_' + kind] };
+  state.enemyPrev = null; state.turn = 1; state.history = []; state.restBonus = 0;
+  state.plan = [null, null, null]; state.phase = 'plan'; state.beat = -1; state.bt = 0;
+  state.intents = genIntents(); state.pose = { p: 'idle', e: 'idle' }; state.flash = { p: 0, e: 0 };
+  state.label = null; state.endT = 0;
+  events.push({ type: 'fight', kind });
+}
+const planCost = () => state.plan.reduce((s, a) => s + (a ? cost(a) : 0), 0);
+function addPlan(a) {
+  const i = state.plan.indexOf(null); if (i < 0) return SFX.deny();
+  if (planCost() + cost(a) > state.pst) { state.denyT = 0.6; return SFX.deny(); }
+  state.plan[i] = a; SFX.place();
+}
+function removePlan(i) { if (i == null) { for (i = 2; i >= 0 && !state.plan[i]; i--); } if (i >= 0 && state.plan[i]) { state.plan[i] = null; SFX.unplace(); } }
+function commit() {
+  if (state.plan.includes(null)) return SFX.deny();
+  state.pst -= planCost(); state.phase = 'resolve'; state.beat = 0; state.bt = 0; SFX.go();
+  state.restBonus = state.plan.filter(a => a === 'REST').length * tune.rest_gain;
+}
+function floatText(s, x, y, c, size = 34) { state.fx.push({ kind: 'txt', s, x, y, c, size, t: 0, life: 1.1 }); }
+function sparks(x, y, c, n) { for (let i = 0; i < n; i++) { const a = rng() * Math.PI * 2, v = 120 + rng() * 320; state.fx.push({ kind: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120, c, t: 0, life: 0.45 + rng() * 0.3 }); } }
+
+const PX0 = 250, EX0 = 1030, FEET = 556;
+function beatUpdate(dt) {
+  const T = tune.beat_time; state.bt += dt; const i = state.beat, it = state.intents[i], pa = state.plan[i];
+  const tReveal = 0, tWind = 0.18 * T, tHit = 0.38 * T, tHurt = 0.5 * T, tBack = 0.82 * T;
+  if (!it.revealed && state.bt >= tReveal) {
+    it.revealed = true; SFX.reveal();
+    if (it.hidden) { state.stats.guessed++; }
+    if (it.lie) { floatText('騙你的！', EX0, 250, '#c89ae8', 30); SFX.lie(); }
+  }
+  if (state.bt < tWind) return;
+  if (!it.windup) { it.windup = true; state.pose.p = pa === 'DEF' ? 'guard' : pa === 'REST' ? 'rest' : 'windup'; state.pose.e = it.a === 'DEF' ? 'guard' : 'windup'; }
+  if (state.bt >= tHit && !it.done) {
+    it.done = true;
+    const r = resolveBeat(pa, it); it.result = r;
+    state.pose.p = pa === 'ATK' ? 'attack' : pa === 'BRK' ? 'brk' : pa === 'DEF' ? 'guard' : 'rest';
+    state.pose.e = it.a === 'ATK' ? 'attack' : it.a === 'BRK' ? 'brk' : 'guard';
+    state.php = Math.max(0, state.php - r.pd); state.enemy.hp = Math.max(0, state.enemy.hp - r.ed);
+    state.stats.beats++; state.stats[r.out]++; if (it.hidden && (r.out === 'win' || r.out === 'even')) state.stats.guessedRight++;
+    state.score += r.ed;
+    const mx = (playerX() + enemyX()) / 2;
+    if (r.pd) { state.flash.p = 0.18; floatText('-' + r.pd, playerX(), 300, '#ff6a5a', 40); sparks(playerX() + 30, 430, '#ffd27a', 10); }
+    if (r.ed) { state.flash.e = 0.18; floatText('-' + r.ed, enemyX(), 300, '#ffe26a', 40); sparks(enemyX() - 30, 430, '#ffd27a', 10); }
+    if (r.out === 'win') sparks(mx, 420, '#fff4d0', 14);
+    state.shake = r.pd + r.ed >= 10 ? 14 : r.pd + r.ed > 0 ? 7 : 2;
+    state.label = { s: r.label, out: r.out, t: 0 };
+    SFX[r.sfx]();
+    events.push({ type: 'beat', i, p: pa, e: it.a, heavy: it.heavy, out: r.out });
+  }
+  if (state.bt >= tHurt && it.result) { if (it.result.pd && pa !== 'DEF') state.pose.p = 'hurt'; if (it.result.ed && it.a !== 'DEF') state.pose.e = 'hurt'; }
+  if (state.bt >= tBack) { state.pose.p = 'idle'; state.pose.e = 'idle'; }
+  if (state.bt >= T) {
+    state.enemyPrev = it.a;
+    if (state.php <= 0 || state.enemy.hp <= 0) { state.phase = 'end'; state.endT = 0; state.label = null; (state.enemy.hp <= 0 ? SFX.win : SFX.lose)(); return; }
+    state.beat++; state.bt = 0;
+    if (state.beat >= 3) endTurn();
+  }
+}
+function endTurn() {
+  state.history.unshift(state.intents.map(x => ({ a: x.a, heavy: x.heavy, lie: x.lie, hidden: x.hidden })));
+  state.history.length = Math.min(state.history.length, 4);
+  state.pst = Math.min(tune.stamina_max, state.pst + tune.stamina_regen + state.restBonus);
+  state.restBonus = 0; state.turn++; state.plan = [null, null, null]; state.phase = 'plan'; state.beat = -1; state.label = null;
+  state.intents = genIntents();
+}
+const playerX = () => PX0 + dashOffset('p');
+const enemyX = () => EX0 - dashOffset('e');
+function dashOffset(who) {
+  if (state.phase !== 'resolve' || state.beat < 0) return 0;
+  const T = tune.beat_time, it = state.intents[state.beat], a = who === 'p' ? state.plan[state.beat] : it.a;
+  if (a !== 'ATK' && a !== 'BRK') return 0;
+  const b = state.bt / T, go = 250;
+  if (b < 0.2) return 0; if (b < 0.38) return go * ease((b - 0.2) / 0.18); if (b < 0.7) return go; if (b < 0.95) return go * (1 - ease((b - 0.7) / 0.25)); return 0;
+}
+const ease = x => 1 - (1 - x) * (1 - x);
+
+// ---- Drawing the fight ------------------------------------------------------------------
+const SLOT_X = [436, 592, 748], ROW_E = 112, ROW_P = 268, SLOT = 96;
+const CARD_X = [376, 512, 648, 784], CARD_Y = 584, CARD_W = 120, CARD_H = 124;
+const CARDS = ['ATK', 'DEF', 'BRK', 'REST'];
+const ACT_COL = { ATK: '#c2413a', DEF: '#3b6fc4', BRK: '#d9962b', REST: '#4a8a5a', HVY: '#8a1f2a' };
+function slotFrame(x, y, col, glow) {
+  if (glow) { ctx.fillStyle = 'rgba(255,230,150,0.35)'; ctx.fillRect(x - 10, y - 10, SLOT + 20, SLOT + 20); }
+  ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 4, y - 4, SLOT + 8, SLOT + 8);
+  ctx.fillStyle = col; ctx.fillRect(x, y, SLOT, SLOT);
+  ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(x, y, SLOT, 4); ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(x, y + SLOT - 4, SLOT, 4);
+}
+function drawBattle() {
+  ctx.drawImage(BG, 0, 0, W, H);
+  const sx = state.shake ? (rng2() - 0.5) * state.shake : 0, sy = state.shake ? (rng2() - 0.5) * state.shake : 0;
+  ctx.save(); ctx.translate(sx, sy);
+  // panel
+  ctx.fillStyle = 'rgba(26,16,38,0.78)'; ctx.fillRect(400, 70, 480, 330);
+  ctx.fillStyle = '#4a3c66'; ctx.fillRect(400, 70, 480, 3);
+  for (let x = 412; x < 870; x += 14) { ctx.fillStyle = '#5a4a7a'; ctx.fillRect(x, 236, 7, 2); }
+  text('敵', 418, ROW_E + 48, 22, '#d8cbe8'); text('我', 418, ROW_P + 48, 22, '#d8cbe8');
+  hot = [];
+  for (let i = 0; i < 3; i++) {
+    const x = SLOT_X[i], it = state.intents[i], active = state.phase === 'resolve' && state.beat === i;
+    text('第 ' + (i + 1) + ' 招', x + SLOT / 2, 92, 16, active ? '#ffe6a8' : '#a898c8');
+    // enemy slot
+    const showReal = it.revealed && (state.phase !== 'resolve' || state.bt > 0.12 * tune.beat_time || !it.lie);
+    let ic, col;
+    if (it.hidden && !it.revealed) { ic = 'Q'; col = '#6a5394'; }
+    else { const a = showReal ? it.a : it.shown; const hv = showReal && it.heavy; ic = hv ? 'HVY' : a; col = hv ? ACT_COL.HVY : ACT_COL[a]; }
+    slotFrame(x, ROW_E, col, active);
+    icon(ic, x + 12, ROW_E + 12, 6);
+    if (it.heavy && (showReal || !it.hidden) && !(it.hidden && !it.revealed)) textOut('重擊', x + SLOT / 2, ROW_E + SLOT + 14, 15, '#ffb0a0');
+    if (it.lie && it.revealed && showReal) textOut('假', x + SLOT - 8, ROW_E + 10, 18, '#c89ae8');
+    // player slot
+    const pa = state.plan[i];
+    if (pa) { slotFrame(x, ROW_P, ACT_COL[pa], active); icon(pa, x + 12, ROW_P + 12, 6); }
+    else {
+      ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 4, ROW_P - 4, SLOT + 8, SLOT + 8); ctx.fillStyle = '#241a33'; ctx.fillRect(x, ROW_P, SLOT, SLOT);
+      const next = state.phase === 'plan' && state.plan.indexOf(null) === i, blink = next && Math.floor(state.t * 3) % 2 === 0;
+      ctx.fillStyle = blink ? '#f0b541' : '#5a4a7a';
+      for (let k = 0; k < SLOT; k += 12) { ctx.fillRect(x + k, ROW_P, 6, 3); ctx.fillRect(x + k, ROW_P + SLOT - 3, 6, 3); ctx.fillRect(x, ROW_P + k, 3, 6); ctx.fillRect(x + SLOT - 3, ROW_P + k, 3, 6); }
+    }
+    if (state.phase === 'plan') hot.push({ x, y: ROW_P, w: SLOT, h: SLOT, id: 'slot' + i });
+    if (it.result && it.done) {
+      const c = it.result.out === 'win' ? '#7ae87a' : it.result.out === 'loss' ? '#ff6a5a' : it.result.out === 'trade' ? '#ffd27a' : '#a898c8';
+      text(it.result.out === 'win' ? '勝' : it.result.out === 'loss' ? '負' : it.result.out === 'trade' ? '換' : '平', x + SLOT / 2, 240, 18, c, 'center', true);
+    }
+  }
+  // figures
+  const bob = Math.floor(state.t * 2.2) % 2;
+  const ko = state.phase === 'end' ? Math.min(1, state.endT / 0.5) : 0;
+  const pDead = state.php <= 0, eDead = state.enemy.hp <= 0;
+  ctx.fillStyle = 'rgba(20,10,20,0.45)'; ctx.fillRect(playerX() - 70, FEET - 6, 140, 10); ctx.fillRect(enemyX() - 80, FEET - 6, 160, 10);
+  drawFigure('hero', pDead ? 'hurt' : state.pose.p, state.pose.p === 'idle' ? bob : 0, playerX(), FEET, false, state.flash.p > 0, pDead ? -ko * 1.45 : 0);
+  drawFigure(state.enemy.kind, eDead ? 'hurt' : state.pose.e, state.pose.e === 'idle' ? (bob + 1) % 2 : 0, enemyX(), FEET, true, state.flash.e > 0, eDead ? ko * 1.45 : 0);
+  // fx
+  for (const f of state.fx) {
+    const k = f.t / f.life;
+    if (f.kind === 'spark') { ctx.fillStyle = f.c; ctx.globalAlpha = 1 - k; ctx.fillRect(Math.round(f.x / 4) * 4, Math.round(f.y / 4) * 4, 8, 8); ctx.globalAlpha = 1; }
+    else { ctx.globalAlpha = Math.min(1, 2 - 2 * k); textOut(f.s, f.x, f.y - 50 * ease(Math.min(1, k * 1.6)), f.size, f.c); ctx.globalAlpha = 1; }
+  }
+  if (state.label) {
+    const L = state.label, c = L.out === 'win' ? '#9af08a' : L.out === 'loss' ? '#ff7a6a' : L.out === 'trade' ? '#ffd27a' : '#d8cbe8';
+    const s = 1 + Math.max(0, 0.4 - L.t) * 1.2; ctx.save(); ctx.translate(640, 455); ctx.scale(s, s); textOut(L.s, 0, 0, 46, c); ctx.restore();
+  }
+  ctx.restore();
+  drawHud();
+}
+let r2 = 7; function rng2() { r2 = (r2 * 16807) % 2147483647; return r2 / 2147483647; } // cosmetic only (shake), keeps rng() for gameplay
+function bar(x, y, w, h, f, col) { ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 3, y - 3, w + 6, h + 6); ctx.fillStyle = '#4a2a3a'; ctx.fillRect(x, y, w, h); ctx.fillStyle = col; ctx.fillRect(x, y, Math.round(w * Math.max(0, f)), h); ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.fillRect(x, y, Math.round(w * Math.max(0, f)), 3); }
+function drawHud() {
+  // top bar
+  ctx.fillStyle = 'rgba(26,16,38,0.85)'; ctx.fillRect(0, 0, W, 56);
+  textOut('讀招', 24, 28, 30, '#f0b541', 'left');
+  text(`第 ${state.idx + 1}/${state.order.length} 場 · ${KINDS[state.enemy.kind].name} · 第 ${state.turn} 回合`, 110, 28, 20, '#e8dcf8', 'left');
+  text('性格：' + ENEMY[state.enemy.kind].hint, W - 20, 28, 18, '#c8b8e8', 'right');
+  // history
+  ctx.fillStyle = '#1a1026'; ctx.fillRect(915, 73, 348, 156); ctx.fillStyle = '#261a38'; ctx.fillRect(918, 76, 342, 150);
+  text('牠之前的出招', 934, 96, 16, '#a898c8', 'left');
+  if (!state.history.length) text('（還沒看過）', 934, 130, 16, '#6a5a8a', 'left');
+  state.history.forEach((h, r) => {
+    const y = 112 + r * 27; text(r === 0 ? '上回' : `前${r + 1}`, 934, y + 11, 14, '#8a7aaa', 'left');
+    h.forEach((x, i) => { const k = x.heavy ? 'HVY' : x.a; ctx.fillStyle = x.heavy ? ACT_COL.HVY : ACT_COL[x.a]; ctx.fillRect(980 + i * 30, y, 24, 24); icon(k, 980 + i * 30, y, 2); if (x.hidden) { ctx.fillStyle = '#c89ae8'; ctx.fillRect(980 + i * 30, y + 22, 24, 2); } });
+    if (h.some(x => x.lie)) text('有說謊', 1080, y + 11, 13, '#c89ae8', 'left');
+  });
+  // player hud
+  ctx.fillStyle = 'rgba(26,16,38,0.8)'; ctx.fillRect(24, 576, 320, 132);
+  text(`${KINDS.hero.name}`, 40, 598, 20, '#f4f1e8', 'left'); text(`${state.php}/${state.pmax}`, 330, 598, 20, '#f4f1e8', 'right');
+  bar(40, 614, 290, 16, state.php / state.pmax, '#e8413a');
+  const pc = state.phase === 'plan' ? planCost() : 0;
+  text('體力', 40, 660, 18, '#f0b541', 'left');
+  for (let i = 0; i < tune.stamina_max; i++) {
+    const x = 90 + i * 34, have = i < state.pst, used = have && i >= state.pst - pc;
+    ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, 648, 26, 26);
+    ctx.fillStyle = !have ? '#3a2a3a' : used ? (Math.floor(state.t * 4) % 2 ? '#7a5a2a' : '#a8803a') : '#f0b541'; ctx.fillRect(x, 650, 22, 22);
+    if (have && !used) { ctx.fillStyle = '#fff2b0'; ctx.fillRect(x + 2, 652, 8, 4); }
+  }
+  text(state.phase === 'plan' ? `這回合花 ${pc} · 剩 ${state.pst - pc}` : `下回合 +${tune.stamina_regen}${state.restBonus ? ' +' + state.restBonus : ''}`, 40, 692, 15, state.denyT > 0 ? '#ff6a5a' : '#c8b8e8', 'left');
+  // enemy hud
+  ctx.fillStyle = 'rgba(26,16,38,0.8)'; ctx.fillRect(936, 576, 320, 60);
+  text(KINDS[state.enemy.kind].name, 952, 596, 20, '#f4f1e8', 'left'); text(`${state.enemy.hp}/${state.enemy.max}`, 1242, 596, 20, '#f4f1e8', 'right');
+  bar(952, 612, 290, 14, state.enemy.hp / state.enemy.max, '#e8413a');
+  // cards
+  CARDS.forEach((a, i) => {
+    const x = CARD_X[i], can = state.phase === 'plan' && planCost() + cost(a) <= state.pst && state.plan.includes(null);
+    const over = state.phase === 'plan' && mouse[0] >= x && mouse[0] < x + CARD_W && mouse[1] >= CARD_Y && mouse[1] < CARD_Y + CARD_H;
+    const y = CARD_Y - (over && can ? 10 : 0);
+    ctx.globalAlpha = state.phase !== 'plan' ? 0.55 : can ? 1 : 0.45;
+    box(x, y, CARD_W, CARD_H, '#f4ecd8');
+    ctx.fillStyle = ACT_COL[a]; ctx.fillRect(x + 6, y + 6, CARD_W - 12, 62); icon(a, x + CARD_W / 2 - 24, y + 13, 4);
+    text(ACT[a], x + CARD_W / 2, y + 86, 22, '#2a1a36', 'center', true);
+    text(`${i + 1}`, x + CARD_W - 12, y + 112, 13, '#9a8a7a', 'right');
+    ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 10, y - 10, 32, 32); ctx.fillStyle = '#f0b541'; ctx.fillRect(x - 7, y - 7, 26, 26);
+    text(String(cost(a)), x + 6, y + 7, 18, '#1a1026', 'center', true);
+    if (a === 'REST') text(`下回合 +${tune.rest_gain}`, x + CARD_W / 2, y + 110, 13, '#4a7a4a');
+    ctx.globalAlpha = 1;
+    if (state.phase === 'plan') hot.push({ x, y: CARD_Y - 10, w: CARD_W, h: CARD_H + 10, id: 'card' + a });
+  });
+  // go button
+  const ready = state.phase === 'plan' && !state.plan.includes(null);
+  ctx.globalAlpha = ready ? 1 : 0.45;
+  box(1076, 652, 176, 54, ready ? (Math.floor(state.t * 2) % 2 ? '#e8534a' : '#c2413a') : '#7a3a3a', '#1a1026', '#ff8a7a');
+  textOut('出招！', 1164, 680, 26, '#fff4e8'); ctx.globalAlpha = 1;
+  if (state.phase === 'plan') hot.push({ x: 1076, y: 652, w: 176, h: 54, id: 'go' });
+  hot.push({ x: 1196, y: 236, w: 64, h: 30, id: 'help' });
+  box(1200, 238, 56, 26, '#3a2a56'); text('H 剋制', 1228, 251, 14, '#e8dcf8');
+  if (state.turn === 1 && state.idx === 0 && state.phase === 'plan' && !state.plan[0]) {
+    textOut('看上面敵人的預告，排出你的三招 → 按「出招！」', 640, 432, 20, '#fff4d0');
+  }
+  if (state.help) drawHelp();
+}
+function drawHelp() {
+  ctx.fillStyle = 'rgba(10,6,16,0.82)'; ctx.fillRect(0, 0, W, H);
+  box(250, 90, 780, 520, '#2a1e3e', '#f0b541');
+  textOut('剋制表（我 ↓ ／ 敵 →）', 640, 128, 28, '#f0b541');
+  const cols = ['ATK', 'DEF', 'BRK'], rows = ['ATK', 'DEF', 'BRK', 'REST'];
+  cols.forEach((c, i) => { ctx.fillStyle = ACT_COL[c]; ctx.fillRect(450 + i * 190, 160, 170, 40); text('敵 ' + ACT[c], 535 + i * 190, 180, 18, '#fff', 'center', true); });
+  rows.forEach((r, j) => {
+    ctx.fillStyle = ACT_COL[r]; ctx.fillRect(280, 214 + j * 74, 150, 62); text('我 ' + ACT[r], 355, 245 + j * 74, 18, '#fff', 'center', true);
+    cols.forEach((c, i) => {
+      const res = resolveBeat(r, { a: c, heavy: false }); const col = res.out === 'win' ? '#2f6a3a' : res.out === 'loss' ? '#7a2a2a' : res.out === 'trade' ? '#6a5a2a' : '#3a3450';
+      ctx.fillStyle = col; ctx.fillRect(450 + i * 190, 214 + j * 74, 170, 62);
+      text(res.label, 535 + i * 190, 236 + j * 74, 17, '#fff');
+      text(`我 -${res.pd}  敵 -${res.ed}`, 535 + i * 190, 258 + j * 74, 14, '#e8dcf8');
+    });
+  });
+  text(`重擊：盾兵的強力攻擊，傷害 ${tune.heavy_dmg}；防禦擋下仍受 ${tune.heavy_chip} 且無法反擊。`, 640, 530, 16, '#ffb0a0');
+  text('紫色「?」是藏起來的招，要靠性格和之前的出招去猜。按 H 或點一下關閉', 640, 570, 16, '#c8b8e8');
+}
+
+// ---- Scenes ---------------------------------------------------------------------------
+function handleFightInput() {
+  if (pressed('KeyH')) state.help = !state.help;
+  let click = clicks.shift();
+  if (state.help) { if (click) state.help = false; return; }
+  if (click) {
+    const id = hotAt(click[0], click[1]);
+    if (id === 'help') state.help = true;
+    else if (state.phase === 'plan' && id) {
+      if (id.startsWith('card')) addPlan(id.slice(4));
+      else if (id.startsWith('slot')) removePlan(Number(id.slice(4)));
+      else if (id === 'go') commit();
+    }
+  }
+  if (state.phase !== 'plan') return;
+  ['Digit1', 'Digit2', 'Digit3', 'Digit4'].forEach((k, i) => { if (pressed(k) || pressed('Numpad' + (i + 1))) addPlan(CARDS[i]); });
+  if (pressed('Backspace')) removePlan();
+  if (pressed('Enter') || pressed('Space')) commit();
+}
+function updateFx(dt) {
+  state.t += dt; state.shake = Math.max(0, state.shake - dt * 60);
+  state.flash.p = Math.max(0, state.flash.p - dt); state.flash.e = Math.max(0, state.flash.e - dt);
+  if (state.denyT > 0) state.denyT -= dt;
+  if (state.label) state.label.t += dt;
+  for (const f of state.fx) { f.t += dt; if (f.kind === 'spark') { f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 900 * dt; } }
+  state.fx = state.fx.filter(f => f.t < f.life);
+}
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      ctx.drawImage(BG, 0, 0, W, H);
+      ['hero', 'berserker', 'shield', 'trickster'].forEach((k, i) => {
+        const x = 190 + i * 300; drawFigure(k, 'idle', 0, x, 420, i > 0);
+        textOut(KINDS[k].name, x, 460, 24, '#fff4d0');
+        ['attack', 'guard', 'brk', 'hurt'].forEach((p, j) => { ctx.save(); ctx.translate(x - 120 + j * 80, 0); ctx.scale(0.5, 0.5); drawFigure(k, p, 0, 0, 1300, i > 0); ctx.restore(); });
+      });
+    },
+  },
+  title: {
+    update() {
+      clicks.length = 0;
+      if (pressed('Enter') || pressed('Space')) { reset(); scene = 'play'; }
+      ['Digit1', 'Digit2', 'Digit3'].forEach((k, i) => { if (pressed(k)) { reset(ORDER[i]); scene = 'play'; } });
+      state.t += STEP;
+    },
+    draw() {
+      ctx.drawImage(BG, 0, 0, W, H);
+      ctx.fillStyle = 'rgba(20,10,30,0.55)'; ctx.fillRect(0, 0, W, H);
+      textOut(TITLE, W / 2, 120, 96, '#f0b541');
+      text('敵人會預告接下來的三招，其中有的藏起來了。讀懂牠，排出你的三招。', W / 2, 205, 22, '#f4ecd8');
+      const b = Math.floor(state.t * 2.2) % 2;
+      drawFigure('hero', 'idle', b, 380, 470, false);
+      drawFigure('berserker', 'idle', (b + 1) % 2, 900, 470, true);
+      CONTROLS.forEach((c, i) => text(c, W / 2, 540 + i * 32, 18, '#c8b8e8'));
+      textOut('Enter：連戰三場（狂戰士 → 盾兵 → 騙子）', W / 2, 628, 24, '#fff4d0');
+      text('或按 1 / 2 / 3 單挑：狂戰士 · 盾兵 · 騙子', W / 2, 668, 18, '#c8b8e8');
+    },
+  },
+  play: {
+    update(dt) {
+      if (pressed('KeyP') || pressed('Escape')) { if (state.help) state.help = false; else { scene = 'pause'; return; } }
+      updateFx(dt);
+      handleFightInput();
+      if (state.help) return;
+      if (state.phase === 'resolve') beatUpdate(dt);
+      else if (state.phase === 'end') {
+        state.endT += dt;
+        if (state.endT > 1.6) {
+          if (state.php <= 0) { state.gained = `倒在${KINDS[state.enemy.kind].name}手下`; scene = 'over'; }
+          else if (state.idx + 1 < state.order.length) { state.idx++; state.php = Math.min(state.pmax, state.php + tune.heal_between); state.pst = tune.stamina_max; startFight(); }
+          else { state.gained = '全部擊敗！'; scene = 'results'; }
+        }
+      }
+    },
+    draw() { drawBattle(); },
+  },
+  pause: {
+    update() { if (pressed('KeyP') || pressed('Escape')) scene = 'play'; },
+    draw() { scenes.play.draw(); ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, W, H); textOut('暫停', W / 2, H / 2, 56, '#fff'); },
+  },
+  over: {
+    update() { if (pressed('KeyR') || pressed('Enter')) { reset(); scene = 'play'; } if (pressed('KeyT')) scene = 'title'; },
+    draw() { scenes.play.draw(); endCard('敗北', '#ff7a6a', 'R 重來 · T 回標題'); },
+  },
+  results: {
+    update() { if (pressed('Enter')) { reset(); scene = 'play'; } if (pressed('KeyT')) scene = 'title'; },
+    draw() { scenes.play.draw(); endCard('勝利', '#9af08a', 'Enter 再玩一次 · T 回標題'); },
+  },
+};
+function endCard(title, col, hint) {
+  ctx.fillStyle = 'rgba(10,6,16,0.75)'; ctx.fillRect(0, 0, W, H);
+  box(390, 150, 500, 400, '#2a1e3e', '#f0b541');
+  textOut(title, W / 2, 210, 64, col); text(state.gained, W / 2, 270, 22, '#f4ecd8');
+  const s = state.stats, rate = s.beats ? Math.round(100 * s.win / s.beats) : 0;
+  text(`對決 ${s.beats} 次：勝 ${s.win} · 換 ${s.trade} · 平 ${s.even} · 負 ${s.loss}`, W / 2, 330, 20, '#e8dcf8');
+  text(`讀招成功率 ${rate}%`, W / 2, 370, 26, '#f0b541', 'center', true);
+  text(`猜「?」：${s.guessedRight}/${s.guessed} 沒吃虧`, W / 2, 410, 20, '#c89ae8');
+  text(`總傷害 ${state.score}`, W / 2, 445, 18, '#c8b8e8');
+  text(hint, W / 2, 505, 20, '#fff4d0');
+}
+
+// ---- Loop -----------------------------------------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); if (muted) text('靜音', W - 40, 700, 14, '#8a7aaa'); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  click(x, y) { clicks.push([x, y]); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+reset();
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>
