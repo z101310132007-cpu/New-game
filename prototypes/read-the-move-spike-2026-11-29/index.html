@@ -26,7 +26,7 @@ const W = 1280, H = 720;
 const PIXEL = false;            // HD UI; the figures and backdrop are pixel art drawn unsmoothed
 const FONT = '"Microsoft JhengHei","PingFang TC","Noto Sans TC","WenQuanYi Zen Hei",sans-serif';
 const TITLE = '讀招';
-const CONTROLS = ['滑鼠點卡片排招，或按 1 攻擊 · 2 防禦 · 3 破防 · 4 調息',
+const CONTROLS = ['點動作放進時間軸，或拖到任一格 · 鍵盤 1 攻擊 2 防禦 3 破防 4 蓄力斬 5 閃避 6 調息',
   'Backspace 收回最後一招 · Enter 出招 · H 剋制表 · P 暫停 · M 靜音'];
 const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
 let seed;
@@ -71,23 +71,21 @@ function box(x, y, w, h, fill, edge = '#1a1026', lip = null) {
 // ---- Input ------------------------------------------------------------------------------
 const down = new Set(), hit = new Set();
 const pressed = code => hit.has(code);
-const clicks = [];
+const ptrQ = []; // pointer downs and ups, handled on the step: ['down'|'up', x, y]
 addEventListener('keydown', e => {
   startAudio();
   if (!e.repeat) { down.add(e.code); hit.add(e.code); }
   if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
 });
 addEventListener('keyup', e => down.delete(e.code));
-addEventListener('pointerdown', e => {
-  startAudio();
-  const b = canvas.getBoundingClientRect();
-  clicks.push([(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]);
-});
+const toView = e => { const b = canvas.getBoundingClientRect(); return [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; };
+addEventListener('pointerdown', e => { startAudio(); const v = toView(e); mouse = v; ptrQ.push(['down', v[0], v[1]]); });
+addEventListener('pointerup', e => { const v = toView(e); mouse = v; ptrQ.push(['up', v[0], v[1]]); });
 addEventListener('blur', () => down.clear());
 let hot = []; // clickable regions from the last draw: {x,y,w,h,id}
 function hotAt(x, y) { for (let i = hot.length - 1; i >= 0; i--) { const r = hot[i]; if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.id; } return null; }
 let mouse = [-1, -1];
-addEventListener('pointermove', e => { const b = canvas.getBoundingClientRect(); mouse = [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; });
+addEventListener('pointermove', e => { mouse = toView(e); });
 
 // ---- Audio ------------------------------------------------------------------------------
 let audio = null, muted = false;
@@ -362,55 +360,116 @@ const BG = (() => {
 })();
 
 // ===================== The game ===========================================================
-const ACT = { ATK: '攻擊', DEF: '防禦', BRK: '破防', REST: '調息' };
-const ENEMY = {
-  berserker: { hint: '嗜血：很少防守，從不連續防禦兩次', hidden: 1 },
-  shield: { hint: '穩重：常防禦。防禦之後……會怎樣？', hidden: 1 },
-  trickster: { hint: '狡詐：三招從不重複，但說的話不全可信', hidden: 2 },
+// A move fills 1 or 2 beats of a 4-beat timeline. Each beat is a phase, and a beat resolves the
+// player's phase against the enemy's. A charge hit before it lands turns its next beat into a stun.
+const BEATS = 4;
+const EXTRA_ICONS = {
+  CHG: ['....kkkk....', '..kkyyyykk..', '.kyyk..kyyk.', '.kyk.kk.kyk.', 'kyk.kyyk.kyk', 'kyk.kyyk.kyk', 'kyk..kk.kyk.', '.kyk....kyk.', '.kyyk..kyyk.', '..kkyyyykk..', '....kkkk....', '............'],
+  EVD: ['............', '....kkk.....', '...kwwwk....', '..kwk.kwk...', 'kkkk...kwk..', 'kwwwwwwwwwk.', 'kkkk...kwk..', '..kwk.kwk...', '...kwwwk....', '....kkk.....', '............', '............'],
+  STUN: ['............', '..k.....k...', '.kyk...kyk..', '..k..k..k...', '.....kyk....', '......k.....', '..kkkkkkkk..', '.kwwwwwwwwk.', '.kwkwwwwkwk.', '.kwwwkkwwwk.', '..kkkkkkkk..', '............'],
+};
+for (const k in EXTRA_ICONS) {
+  const c = document.createElement('canvas'); c.width = 12; c.height = 12; const g = c.getContext('2d');
+  EXTRA_ICONS[k].forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.') { g.fillStyle = IPAL[ch]; g.fillRect(x, y, 1, 1); } }));
+  ICONS[k] = c;
+}
+const MOVES = {
+  ATK: { name: '攻擊', ph: ['ATK'], col: '#c2413a', ic: ['ATK'] },
+  DEF: { name: '防禦', ph: ['DEF'], col: '#3b6fc4', ic: ['DEF'] },
+  BRK: { name: '破防', ph: ['BRK'], col: '#d9962b', ic: ['BRK'] },
+  CHG: { name: '蓄力斬', ph: ['CHARGE', 'PHEAVY'], col: '#a8305e', ic: ['CHG', 'HVY'] },
+  EVD: { name: '閃避', ph: ['EVD'], col: '#2f8a8a', ic: ['EVD'] },
+  REST: { name: '調息', ph: ['REST'], col: '#4a8a5a', ic: ['REST'] },
+  CLEAVE: { name: '蓄力重劈', ph: ['CHARGE', 'HEAVY'], col: '#8a1f2a', ic: ['CHG', 'HVY'] },
+  BASH: { name: '盾衝', ph: ['GCH', 'HEAVY'], col: '#2a4a8a', ic: ['DEF', 'HVY'] },
+  FEINT: { name: '假蓄力', ph: ['CHARGE', 'DEF'], col: '#6a3a5a', ic: ['CHG', 'DEF'] },
+  WALL: { name: '盾牆', ph: ['GCH', 'DEF'], col: '#34507a', ic: ['DEF', 'DEF'] },
+  PLOY: { name: '佯攻', ph: ['DEF', 'ATK'], col: '#5a3a7a', ic: ['DEF', 'ATK'] },
+  RAID: { name: '突襲', ph: ['EVD', 'BRK'], col: '#4a3a6a', ic: ['EVD', 'BRK'] },
+};
+const PLAYER_MOVES = ['ATK', 'DEF', 'BRK', 'CHG', 'EVD', 'REST'];
+const PH_NAME = { ATK: '攻擊', DEF: '防禦', BRK: '破防', CHARGE: '蓄力', PHEAVY: '重斬', HEAVY: '重擊', GCH: '舉盾', EVD: '閃避', REST: '調息', STUN: '硬直' };
+const PH_ICON = { ATK: 'ATK', DEF: 'DEF', BRK: 'BRK', CHARGE: 'CHG', PHEAVY: 'HVY', HEAVY: 'HVY', GCH: 'DEF', EVD: 'EVD', REST: 'REST', STUN: 'STUN' };
+const CLS = { ATK: 'A', HEAVY: 'A', PHEAVY: 'A', DEF: 'D', GCH: 'D', BRK: 'B', EVD: 'E', REST: 'O', CHARGE: 'O', STUN: 'O' };
+const cost = m => m === 'REST' ? 0 : tune['cost_' + m.toLowerCase()];
+const ENEMY = { // pool: every move it can play, which is what a hidden block of that length might be
+  berserker: { hint: '嗜血：愛攻擊，會蓄力（重劈或假蓄力），從不連續防禦', hidden: 1, pool: ['ATK', 'BRK', 'DEF', 'CLEAVE', 'FEINT'] },
+  shield: { hint: '穩重：常防禦。防禦之後多半……？', hidden: 1, pool: ['DEF', 'BRK', 'ATK', 'BASH', 'WALL'] },
+  trickster: { hint: '狡詐：同一招不連續出，預告不全可信', hidden: 2, pool: ['ATK', 'DEF', 'BRK', 'PLOY', 'RAID'] },
 };
 const ORDER = ['berserker', 'shield', 'trickster'];
-const cost = a => a === 'ATK' ? tune.cost_atk : a === 'DEF' ? tune.cost_def : a === 'BRK' ? tune.cost_brk : 0;
-function pick(w) { let s = 0; for (const k in w) s += w[k]; let x = rng() * s; for (const k in w) { x -= w[k]; if (x < 0) return k; } return Object.keys(w)[0]; }
+function pick(w) { let s = 0; for (const k in w) s += w[k]; let x = rng() * s; for (const k in w) { if (!w[k]) continue; x -= w[k]; if (x < 0) return k; } return Object.keys(w)[0]; }
+
+// ---- Rules: one beat ----------------------------------------------------------------------
+function atkDmg(ph) { return ph === 'HEAVY' ? tune.heavy_dmg : ph === 'PHEAVY' ? tune.chg_dmg : tune.atk_dmg; }
+function hitFor(att, def) { // damage the side in phase att deals to the side in phase def this beat
+  const a = CLS[att], d = CLS[def];
+  if (a === 'A') { if (d === 'E') return 0; if (d === 'D') return att === 'ATK' ? 0 : att === 'HEAVY' ? tune.heavy_chip : tune.chg_chip; return atkDmg(att); }
+  if (a === 'B') { if (d === 'D') return tune.brk_dmg; if (d === 'O') return tune.brk_chip; return 0; }
+  if (att === 'DEF' && def === 'ATK') return tune.counter_dmg; // only a plain guard counters, and only a plain attack
+  return 0;
+}
+const BASE_LABEL = { 'A|A': '對砍', 'A|D': '被擋下', 'A|B': '打斷！', 'A|O': '命中！', 'A|E': '被閃過', 'D|A': '格擋！', 'D|D': '對峙', 'D|B': '被破防', 'D|O': '空守', 'D|E': '空守',
+  'B|A': '被打斷', 'B|D': '破防！', 'B|B': '相抵', 'B|O': '撞擊', 'B|E': '被閃過', 'O|A': '挨打', 'O|D': '喘口氣', 'O|B': '被撞', 'O|O': '各自調整', 'O|E': '各自調整',
+  'E|A': '閃過了！', 'E|B': '閃過了！', 'E|D': '閃了個空', 'E|O': '閃了個空', 'E|E': '閃了個空' };
+const BREAKERS = ['BRK', 'HEAVY', 'PHEAVY'];
+const breaks = (att, def, dmg) => dmg > 0 && (def === 'CHARGE' || def === 'GCH') && BREAKERS.includes(att);
+function beatOutcome(pp, ep) {
+  const ed = hitFor(pp, ep), pd = hitFor(ep, pp), eBroken = breaks(pp, ep, ed), pBroken = breaks(ep, pp, pd);
+  let label = BASE_LABEL[CLS[pp] + '|' + CLS[ep]];
+  if (eBroken) label = ep === 'GCH' ? '破盾打斷！' : '打斷蓄力！';
+  else if (pBroken) label = '蓄力被打斷';
+  else if (ep === 'CHARGE' && ed) label = '打中但沒打斷';
+  else if (pp === 'CHARGE' && pd) label = '蓄力中挨打';
+  else if (ep === 'STUN') label = ed ? '趁硬直追擊！' : '對手硬直中';
+  else if (pp === 'STUN') label = pd ? '硬直挨打' : '硬直中';
+  else if (pp === 'PHEAVY' && ed) label = CLS[ep] === 'D' ? '重斬穿防！' : '蓄力斬命中！';
+  else if (ep === 'HEAVY' && pd) label = CLS[pp] === 'D' ? '硬擋重擊' : '吃了重擊';
+  else if (ep === 'HEAVY' && pp === 'EVD') label = '閃過重擊！';
+  else if (pp === 'DEF' && ep === 'ATK') label = '格擋反擊！';
+  return { pd, ed, out: ed && pd ? 'trade' : ed ? 'win' : pd ? 'loss' : 'even', label, eBroken, pBroken };
+}
+// A broken charge (CHARGE or GCH always opens a 2-beat move) turns the move's second beat into a stun.
+function breakCharge(phs, i, broken) { if (broken && phs[i + 1]) { phs[i + 1] = 'STUN'; return true; } return false; }
+
+// ---- Plans: items {m, at} laid on the beats ------------------------------------------------
+function cellsOf(items) { const c = Array(BEATS).fill(null); items.forEach((it, idx) => MOVES[it.m].ph.forEach((_, k) => { if (it.at + k < BEATS) c[it.at + k] = { m: it.m, k, idx }; })); return c; }
+const phasesOf = (items, key = 'm') => cellsOf(items.map(it => ({ m: it[key], at: it.at }))).map(c => c && MOVES[c.m].ph[c.k]);
+const planCost = () => state.plan.reduce((s, it) => s + cost(it.m), 0);
+const planFull = () => cellsOf(state.plan).every(Boolean);
+function deny() { state.denyT = 0.6; SFX.deny(); }
+function addPlan(m) {
+  const len = MOVES[m].ph.length, c = cellsOf(state.plan); let at = -1;
+  for (let j = 0; j + len <= BEATS && at < 0; j++) { let ok = true; for (let k = 0; k < len; k++) if (c[j + k]) ok = false; if (ok) at = j; }
+  if (at < 0 || planCost() + cost(m) > state.pst) return deny();
+  state.plan.push({ m, at }); SFX.place();
+}
+function placeAt(j, m, fromIdx) { // drop move m starting at beat j; whatever it covers comes off
+  const len = MOVES[m].ph.length, at = Math.max(0, Math.min(j, BEATS - len));
+  const items = state.plan.filter((it, i) => i !== fromIdx && (it.at + MOVES[it.m].ph.length <= at || it.at >= at + len));
+  if (items.reduce((s, it) => s + cost(it.m), 0) + cost(m) > state.pst) return deny();
+  items.push({ m, at }); state.plan = items; SFX.place();
+}
+function removeAt(j) { const c = cellsOf(state.plan)[j]; if (c) { state.plan.splice(c.idx, 1); SFX.unplace(); } }
+function removeLast() { if (state.plan.length) { state.plan.pop(); SFX.unplace(); } }
 
 function genIntents() {
-  const kind = state.enemy.kind; let prev = state.enemyPrev; const acts = [];
-  for (let i = 0; i < 3; i++) {
-    let a, heavy = false;
-    if (kind === 'berserker') { a = pick({ ATK: 6, BRK: 2.5, DEF: 1.5 }); if (a === 'DEF' && prev === 'DEF') a = 'ATK'; }
-    else if (kind === 'shield') { if (prev === 'DEF') { a = 'ATK'; heavy = true; } else a = pick({ DEF: 5.5, BRK: 2.5, ATK: 2 }); }
-    else a = null;
-    acts.push({ a, heavy }); prev = a;
+  const kind = state.enemy.kind; let prev = state.enemyPrev, at = 0; const items = [];
+  while (at < BEATS) {
+    const room = BEATS - at; let m;
+    const two = room >= 2 ? 1 : 0;
+    if (kind === 'berserker') { m = pick({ ATK: 5, BRK: 2, DEF: 1.2, CLEAVE: 2 * two, FEINT: 1.3 * two }); if (m === 'DEF' && (prev === 'DEF' || prev === 'FEINT')) m = 'ATK'; }
+    else if (kind === 'shield') { m = prev === 'DEF' && two && rng() < tune.shield_habit ? 'BASH' : pick({ DEF: 4, BRK: 2, ATK: 1.5, WALL: 1.5 * two }); }
+    else { const w = { ATK: 1, DEF: 1, BRK: 1, PLOY: 0.8 * two, RAID: 0.8 * two }; m = pick(w); for (let n = 0; m === prev && n < 20; n++) m = pick(w); }
+    items.push({ m, at }); at += MOVES[m].ph.length; prev = m;
   }
-  if (kind === 'trickster') { const p = ['ATK', 'DEF', 'BRK']; for (let i = 2; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; } p.forEach((a, i) => acts[i].a = a); }
-  const hidden = new Set(); const want = ENEMY[kind].hidden;
-  while (hidden.size < want) hidden.add(Math.floor(rng() * 3));
-  return acts.map((x, i) => {
-    const o = { a: x.a, heavy: x.heavy, hidden: hidden.has(i), shown: x.a, lie: false, revealed: false };
-    if (!o.hidden && kind === 'trickster' && rng() < tune.lie_chance) { const others = ['ATK', 'DEF', 'BRK'].filter(b => b !== x.a); o.shown = others[Math.floor(rng() * 2)]; o.lie = true; }
+  const hidden = new Set(), want = Math.min(ENEMY[kind].hidden, items.length);
+  while (hidden.size < want) hidden.add(Math.floor(rng() * items.length));
+  return items.map((x, i) => {
+    const o = { m: x.m, at: x.at, hidden: hidden.has(i), shown: x.m, lie: false, revealed: false };
+    if (!o.hidden && kind === 'trickster' && MOVES[x.m].ph.length === 1 && rng() < tune.lie_chance) { const others = ['ATK', 'DEF', 'BRK'].filter(b => b !== x.m); o.shown = others[Math.floor(rng() * 2)]; o.lie = true; }
     return o;
   });
-}
-
-function resolveBeat(p, e) {
-  const eAtk = e.heavy ? tune.heavy_dmg : tune.atk_dmg; const ea = e.a;
-  if (p === 'ATK') {
-    if (ea === 'ATK') return { pd: eAtk, ed: tune.atk_dmg, label: e.heavy ? '對砍（重擊）' : '對砍', out: 'trade', sfx: 'slash' };
-    if (ea === 'DEF') return { pd: tune.counter_dmg, ed: 0, label: '被格擋反擊', out: 'loss', sfx: 'block' };
-    return { pd: 0, ed: tune.atk_dmg, label: '打斷！', out: 'win', sfx: 'slash' };
-  }
-  if (p === 'DEF') {
-    if (ea === 'ATK') return e.heavy ? { pd: tune.heavy_chip, ed: 0, label: '硬擋重擊', out: 'trade', sfx: 'block' } : { pd: 0, ed: tune.counter_dmg, label: '格擋反擊！', out: 'win', sfx: 'block' };
-    if (ea === 'DEF') return { pd: 0, ed: 0, label: '對峙', out: 'even', sfx: 'whiff' };
-    return { pd: tune.brk_dmg, ed: 0, label: '被破防', out: 'loss', sfx: 'crush' };
-  }
-  if (p === 'BRK') {
-    if (ea === 'ATK') return { pd: eAtk, ed: 0, label: '被打斷', out: 'loss', sfx: 'slash' };
-    if (ea === 'DEF') return { pd: 0, ed: tune.brk_dmg, label: '破防！', out: 'win', sfx: 'crush' };
-    return { pd: 0, ed: 0, label: '相抵', out: 'even', sfx: 'block' };
-  }
-  if (ea === 'ATK') return { pd: eAtk, ed: 0, label: '挨打', out: 'loss', sfx: 'slash' };
-  if (ea === 'DEF') return { pd: 0, ed: 0, label: '喘口氣', out: 'even', sfx: 'whiff' };
-  return { pd: tune.brk_chip, ed: 0, label: '被撞', out: 'loss', sfx: 'crush' };
 }
 
 let scene, state;
@@ -419,8 +478,8 @@ function reset(only) {
   state = {
     t: 0, order: only ? [only] : ORDER.slice(), idx: 0,
     php: tune.player_hp, pmax: tune.player_hp, pst: tune.stamina_max,
-    stats: { beats: 0, win: 0, loss: 0, trade: 0, even: 0, guessed: 0, guessedRight: 0 },
-    score: 0, gained: '', help: false, fx: [], shake: 0,
+    stats: { beats: 0, win: 0, loss: 0, trade: 0, even: 0, guessed: 0, guessedRight: 0, breaks: 0 },
+    score: 0, gained: '', help: false, fx: [], shake: 0, drag: null,
   };
   startFight();
 }
@@ -428,129 +487,174 @@ function startFight() {
   const kind = state.order[state.idx];
   state.enemy = { kind, hp: tune['hp_' + kind], max: tune['hp_' + kind] };
   state.enemyPrev = null; state.turn = 1; state.history = []; state.restBonus = 0;
-  state.plan = [null, null, null]; state.phase = 'plan'; state.beat = -1; state.bt = 0;
-  state.intents = genIntents(); state.pose = { p: 'idle', e: 'idle' }; state.flash = { p: 0, e: 0 };
-  state.label = null; state.endT = 0;
+  newTurn(); state.pose = { p: 'idle', e: 'idle' }; state.flash = { p: 0, e: 0 }; state.endT = 0;
   events.push({ type: 'fight', kind });
 }
-const planCost = () => state.plan.reduce((s, a) => s + (a ? cost(a) : 0), 0);
-function addPlan(a) {
-  const i = state.plan.indexOf(null); if (i < 0) return SFX.deny();
-  if (planCost() + cost(a) > state.pst) { state.denyT = 0.6; return SFX.deny(); }
-  state.plan[i] = a; SFX.place();
+function newTurn() {
+  state.plan = []; state.phase = 'plan'; state.beat = -1; state.bt = 0; state.label = null; state.drag = null;
+  state.results = Array(BEATS).fill(null); state.intents = genIntents();
 }
-function removePlan(i) { if (i == null) { for (i = 2; i >= 0 && !state.plan[i]; i--); } if (i >= 0 && state.plan[i]) { state.plan[i] = null; SFX.unplace(); } }
 function commit() {
-  if (state.plan.includes(null)) return SFX.deny();
-  state.pst -= planCost(); state.phase = 'resolve'; state.beat = 0; state.bt = 0; SFX.go();
-  state.restBonus = state.plan.filter(a => a === 'REST').length * tune.rest_gain;
+  if (!planFull()) return deny();
+  state.pst -= planCost(); state.phase = 'resolve'; state.beat = 0; state.bt = 0; state.beatFx = {}; SFX.go();
+  state.restBonus = state.plan.filter(it => it.m === 'REST').length * tune.rest_gain;
+  state.pPh = phasesOf(state.plan); state.ePh = phasesOf(state.intents);
 }
 function floatText(s, x, y, c, size = 34) { state.fx.push({ kind: 'txt', s, x, y, c, size, t: 0, life: 1.1 }); }
-function sparks(x, y, c, n) { for (let i = 0; i < n; i++) { const a = rng() * Math.PI * 2, v = 120 + rng() * 320; state.fx.push({ kind: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120, c, t: 0, life: 0.45 + rng() * 0.3 }); } }
+function sparks(x, y, c, n) { for (let i = 0; i < n; i++) { const a = rng2() * Math.PI * 2, v = 120 + rng2() * 320; state.fx.push({ kind: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120, c, t: 0, life: 0.45 + rng2() * 0.3 }); } }
 
 const PX0 = 250, EX0 = 1030, FEET = 556;
+const POSE_OF = { ATK: 'attack', HEAVY: 'attack', PHEAVY: 'attack', DEF: 'guard', GCH: 'guard', BRK: 'brk', REST: 'rest', CHARGE: 'windup', EVD: 'rest', STUN: 'hurt' };
+const windPose = ph => (CLS[ph] === 'A' || ph === 'BRK') ? 'windup' : POSE_OF[ph];
 function beatUpdate(dt) {
-  const T = tune.beat_time; state.bt += dt; const i = state.beat, it = state.intents[i], pa = state.plan[i];
-  const tReveal = 0, tWind = 0.18 * T, tHit = 0.38 * T, tHurt = 0.5 * T, tBack = 0.82 * T;
-  if (!it.revealed && state.bt >= tReveal) {
-    it.revealed = true; SFX.reveal();
-    if (it.hidden) { state.stats.guessed++; }
-    if (it.lie) { floatText('騙你的！', EX0, 250, '#c89ae8', 30); SFX.lie(); }
+  const T = tune.beat_time; state.bt += dt; const i = state.beat, F = state.beatFx;
+  const pp = state.pPh[i], ep = state.ePh[i], item = state.intents[cellsOf(state.intents)[i].idx];
+  if (!item.revealed) {
+    item.revealed = true; SFX.reveal();
+    if (item.lie) { floatText('騙你的！', EX0, 250, '#c89ae8', 30); SFX.lie(); }
   }
-  if (state.bt < tWind) return;
-  if (!it.windup) { it.windup = true; state.pose.p = pa === 'DEF' ? 'guard' : pa === 'REST' ? 'rest' : 'windup'; state.pose.e = it.a === 'DEF' ? 'guard' : 'windup'; }
-  if (state.bt >= tHit && !it.done) {
-    it.done = true;
-    const r = resolveBeat(pa, it); it.result = r;
-    state.pose.p = pa === 'ATK' ? 'attack' : pa === 'BRK' ? 'brk' : pa === 'DEF' ? 'guard' : 'rest';
-    state.pose.e = it.a === 'ATK' ? 'attack' : it.a === 'BRK' ? 'brk' : 'guard';
+  if (state.bt < 0.18 * T) return;
+  if (!F.wind) { F.wind = true; state.pose.p = windPose(pp); state.pose.e = windPose(ep); }
+  if (state.bt >= 0.38 * T && !F.hit) {
+    F.hit = true;
+    const r = beatOutcome(pp, ep); state.results[i] = r;
+    state.pose.p = POSE_OF[pp]; state.pose.e = POSE_OF[ep];
     state.php = Math.max(0, state.php - r.pd); state.enemy.hp = Math.max(0, state.enemy.hp - r.ed);
-    state.stats.beats++; state.stats[r.out]++; if (it.hidden && (r.out === 'win' || r.out === 'even')) state.stats.guessedRight++;
-    state.score += r.ed;
+    state.stats.beats++; state.stats[r.out]++; state.score += r.ed;
+    if (item.hidden) { state.stats.guessed++; if (r.out !== 'loss') state.stats.guessedRight++; }
+    if (breakCharge(state.ePh, i, r.eBroken)) { state.stats.breaks++; floatText('硬直！', EX0, 220, '#ffe26a', 30); }
+    if (breakCharge(state.pPh, i, r.pBroken)) floatText('硬直！', PX0, 220, '#ff8a7a', 30);
     const mx = (playerX() + enemyX()) / 2;
     if (r.pd) { state.flash.p = 0.18; floatText('-' + r.pd, playerX(), 300, '#ff6a5a', 40); sparks(playerX() + 30, 430, '#ffd27a', 10); }
     if (r.ed) { state.flash.e = 0.18; floatText('-' + r.ed, enemyX(), 300, '#ffe26a', 40); sparks(enemyX() - 30, 430, '#ffd27a', 10); }
     if (r.out === 'win') sparks(mx, 420, '#fff4d0', 14);
     state.shake = r.pd + r.ed >= 10 ? 14 : r.pd + r.ed > 0 ? 7 : 2;
     state.label = { s: r.label, out: r.out, t: 0 };
-    SFX[r.sfx]();
-    events.push({ type: 'beat', i, p: pa, e: it.a, heavy: it.heavy, out: r.out });
+    (r.pd + r.ed >= 10 ? SFX.crush : CLS[pp] === 'D' || CLS[ep] === 'D' ? SFX.block : r.pd + r.ed ? SFX.slash : SFX.whiff)();
+    events.push({ type: 'beat', i, p: pp, e: ep, out: r.out });
   }
-  if (state.bt >= tHurt && it.result) { if (it.result.pd && pa !== 'DEF') state.pose.p = 'hurt'; if (it.result.ed && it.a !== 'DEF') state.pose.e = 'hurt'; }
-  if (state.bt >= tBack) { state.pose.p = 'idle'; state.pose.e = 'idle'; }
+  if (state.bt >= 0.5 * T && state.results[i]) { const r = state.results[i]; if (r.pd && CLS[pp] !== 'D') state.pose.p = 'hurt'; if (r.ed && CLS[ep] !== 'D') state.pose.e = 'hurt'; }
+  if (state.bt >= 0.82 * T) { state.pose.p = state.pPh[i + 1] === 'PHEAVY' ? 'windup' : 'idle'; state.pose.e = state.ePh[i + 1] === 'HEAVY' ? 'windup' : 'idle'; }
   if (state.bt >= T) {
-    state.enemyPrev = it.a;
     if (state.php <= 0 || state.enemy.hp <= 0) { state.phase = 'end'; state.endT = 0; state.label = null; (state.enemy.hp <= 0 ? SFX.win : SFX.lose)(); return; }
-    state.beat++; state.bt = 0;
-    if (state.beat >= 3) endTurn();
+    state.beat++; state.bt = 0; state.beatFx = {};
+    if (state.beat >= BEATS) endTurn();
   }
 }
 function endTurn() {
-  state.history.unshift(state.intents.map(x => ({ a: x.a, heavy: x.heavy, lie: x.lie, hidden: x.hidden })));
+  state.enemyPrev = state.intents[state.intents.length - 1].m;
+  state.history.unshift({ items: state.intents.map(x => ({ m: x.m, at: x.at, lie: x.lie, hidden: x.hidden })), ph: state.ePh.slice() });
   state.history.length = Math.min(state.history.length, 4);
   state.pst = Math.min(tune.stamina_max, state.pst + tune.stamina_regen + state.restBonus);
-  state.restBonus = 0; state.turn++; state.plan = [null, null, null]; state.phase = 'plan'; state.beat = -1; state.label = null;
-  state.intents = genIntents();
+  state.restBonus = 0; state.turn++; newTurn();
 }
 const playerX = () => PX0 + dashOffset('p');
 const enemyX = () => EX0 - dashOffset('e');
 function dashOffset(who) {
-  if (state.phase !== 'resolve' || state.beat < 0) return 0;
-  const T = tune.beat_time, it = state.intents[state.beat], a = who === 'p' ? state.plan[state.beat] : it.a;
-  if (a !== 'ATK' && a !== 'BRK') return 0;
-  const b = state.bt / T, go = 250;
+  if (state.phase !== 'resolve' || state.beat < 0 || state.beat >= BEATS) return 0;
+  const ph = (who === 'p' ? state.pPh : state.ePh)[state.beat], c = CLS[ph];
+  const go = c === 'A' || c === 'B' ? 250 : ph === 'EVD' ? -90 : 0; if (!go) return 0;
+  const b = state.bt / tune.beat_time;
   if (b < 0.2) return 0; if (b < 0.38) return go * ease((b - 0.2) / 0.18); if (b < 0.7) return go; if (b < 0.95) return go * (1 - ease((b - 0.7) / 0.25)); return 0;
 }
 const ease = x => 1 - (1 - x) * (1 - x);
 
 // ---- Drawing the fight ------------------------------------------------------------------
-const SLOT_X = [436, 592, 748], ROW_E = 112, ROW_P = 268, SLOT = 96;
-const CARD_X = [376, 512, 648, 784], CARD_Y = 584, CARD_W = 120, CARD_H = 124;
-const CARDS = ['ATK', 'DEF', 'BRK', 'REST'];
-const ACT_COL = { ATK: '#c2413a', DEF: '#3b6fc4', BRK: '#d9962b', REST: '#4a8a5a', HVY: '#8a1f2a' };
-function slotFrame(x, y, col, glow) {
-  if (glow) { ctx.fillStyle = 'rgba(255,230,150,0.35)'; ctx.fillRect(x - 10, y - 10, SLOT + 20, SLOT + 20); }
-  ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 4, y - 4, SLOT + 8, SLOT + 8);
-  ctx.fillStyle = col; ctx.fillRect(x, y, SLOT, SLOT);
-  ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(x, y, SLOT, 4); ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(x, y + SLOT - 4, SLOT, 4);
+const SLOT = 96, GAP = 14, SLOT_X = [427, 537, 647, 757], ROW_E = 112, ROW_P = 268;
+const CARD_W = 84, CARD_H = 80, CARD_Y = 590, CARD_X = PLAYER_MOVES.map((_, i) => 360 + i * 96);
+const OUT_COL = { win: '#3f8a4a', loss: '#a0352e', trade: '#9a7a2a', even: '#4a4266' };
+const OUT_TXT = { win: '勝', loss: '負', trade: '換', even: '平' };
+const spanW = len => SLOT * len + GAP * (len - 1);
+function frameW(x, y, w, col) {
+  ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 4, y - 4, w + 8, SLOT + 8);
+  ctx.fillStyle = col; ctx.fillRect(x, y, w, SLOT);
+  ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(x, y, w, 4); ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(x, y + SLOT - 4, w, 4);
+}
+function moveBlock(x, y, m, opts = {}) { // a move drawn across the beats it fills
+  const mv = MOVES[m], len = mv.ph.length, w = spanW(len);
+  frameW(x, y, w, opts.col || mv.col);
+  if (len === 1) icon(opts.icon || mv.ic[0], x + 12, y + 12, 6);
+  else {
+    mv.ic.forEach((ic, k) => icon(ic, x + k * (SLOT + GAP) + 18, y + 6, 5));
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'; for (let k = 0; k < 4; k++) ctx.fillRect(x + SLOT + 2 + k * 3, y + 34 - k, 2, 2 + k * 2);
+    textOut(mv.name, x + w / 2, y + SLOT - 13, 15, '#fff4e8');
+  }
+}
+function dragMoved() { const d = state.drag; return d && Math.hypot(mouse[0] - d.x0, mouse[1] - d.y0) >= 10; }
+function overSlot() { for (let i = 0; i < BEATS; i++) { const x = SLOT_X[i]; if (mouse[0] >= x - GAP / 2 && mouse[0] < x + SLOT + GAP / 2 && mouse[1] >= ROW_P - 10 && mouse[1] < ROW_P + SLOT + 10) return i; } return -1; }
+function chip(x, w, out, s) { ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, 216, w + 4, 36); ctx.fillStyle = OUT_COL[out]; ctx.fillRect(x, 218, w, 32); text(s, x + w / 2, 234, 15, '#fff', 'center', true); }
+function drawPreview() { // what each beat would do if the enemy plays as it shows, before committing
+  const pc = cellsOf(state.plan), ec = cellsOf(state.intents);
+  const pPh = phasesOf(state.plan), ePh = Array(BEATS).fill(null);
+  ec.forEach((c, i) => { const it = state.intents[c.idx]; ePh[i] = it.hidden ? null : MOVES[it.shown].ph[c.k]; });
+  const pool = ENEMY[state.enemy.kind].pool;
+  for (let i = 0; i < BEATS; i++) {
+    const x = SLOT_X[i]; if (!pc[i]) continue;
+    const pp = pPh[i], ep = ePh[i];
+    if (ep == null) { // hidden: what this beat could be, given the block's length and this enemy's moves
+      const c = ec[i], len = MOVES[state.intents[c.idx].m].ph.length;
+      const opts = [...new Set(pool.filter(m => MOVES[m].ph.length === len).map(m => MOVES[m].ph[c.k]))];
+      const bw = 33, x0 = x + (SLOT - opts.length * bw) / 2 + 1;
+      opts.forEach((ea, k) => {
+        const r = beatOutcome(pp, ea), bx = x0 + k * bw;
+        ctx.fillStyle = '#1a1026'; ctx.fillRect(bx - 1, 216, 32, 36); ctx.fillStyle = OUT_COL[r.out]; ctx.fillRect(bx + 1, 218, 28, 32);
+        icon(PH_ICON[ea], bx + 3, 219, 2); text(OUT_TXT[r.out], bx + 15, 245, 11, '#fff', 'center', true);
+      });
+      continue;
+    }
+    const r = beatOutcome(pp, ep); breakCharge(ePh, i, r.eBroken); breakCharge(pPh, i, r.pBroken);
+    const dm = r.ed && r.pd ? `-${r.pd}/-${r.ed}` : r.ed ? `敵-${r.ed}` : r.pd ? `我-${r.pd}` : '';
+    chip(x, SLOT, r.out, OUT_TXT[r.out] + (dm ? ' ' + dm : ''));
+  }
 }
 function drawBattle() {
   ctx.drawImage(BG, 0, 0, W, H);
   const sx = state.shake ? (rng2() - 0.5) * state.shake : 0, sy = state.shake ? (rng2() - 0.5) * state.shake : 0;
   ctx.save(); ctx.translate(sx, sy);
-  // panel
-  ctx.fillStyle = 'rgba(26,16,38,0.78)'; ctx.fillRect(400, 70, 480, 330);
+  ctx.fillStyle = 'rgba(26,16,38,0.82)'; ctx.fillRect(400, 70, 480, 330);
   ctx.fillStyle = '#4a3c66'; ctx.fillRect(400, 70, 480, 3);
-  for (let x = 412; x < 870; x += 14) { ctx.fillStyle = '#5a4a7a'; ctx.fillRect(x, 236, 7, 2); }
-  text('敵', 418, ROW_E + 48, 22, '#d8cbe8'); text('我', 418, ROW_P + 48, 22, '#d8cbe8');
+  ctx.fillStyle = '#5a4a7a'; ctx.fillRect(427, 104, 412, 2); ctx.fillRect(839, 100, 2, 10); ctx.fillRect(841, 102, 2, 6); ctx.fillRect(843, 104, 2, 2);
+  text('時間', 864, 105, 13, '#8a7aaa');
+  text('敵', 412, ROW_E + 48, 18, '#d8cbe8'); text('我', 412, ROW_P + 48, 18, '#d8cbe8');
+  [ROW_E, ROW_P].forEach(y => { ctx.fillStyle = '#1a1026'; ctx.fillRect(423, y + 38, 432, 22); ctx.fillStyle = '#3a2c52'; ctx.fillRect(425, y + 40, 428, 18); });
   hot = [];
-  for (let i = 0; i < 3; i++) {
-    const x = SLOT_X[i], it = state.intents[i], active = state.phase === 'resolve' && state.beat === i;
-    text('第 ' + (i + 1) + ' 招', x + SLOT / 2, 92, 16, active ? '#ffe6a8' : '#a898c8');
-    // enemy slot
-    const showReal = it.revealed && (state.phase !== 'resolve' || state.bt > 0.12 * tune.beat_time || !it.lie);
-    let ic, col;
-    if (it.hidden && !it.revealed) { ic = 'Q'; col = '#6a5394'; }
-    else { const a = showReal ? it.a : it.shown; const hv = showReal && it.heavy; ic = hv ? 'HVY' : a; col = hv ? ACT_COL.HVY : ACT_COL[a]; }
-    slotFrame(x, ROW_E, col, active);
-    icon(ic, x + 12, ROW_E + 12, 6);
-    if (it.heavy && (showReal || !it.hidden) && !(it.hidden && !it.revealed)) textOut('重擊', x + SLOT / 2, ROW_E + SLOT + 14, 15, '#ffb0a0');
-    if (it.lie && it.revealed && showReal) textOut('假', x + SLOT - 8, ROW_E + 10, 18, '#c89ae8');
-    // player slot
-    const pa = state.plan[i];
-    if (pa) { slotFrame(x, ROW_P, ACT_COL[pa], active); icon(pa, x + 12, ROW_P + 12, 6); }
-    else {
-      ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 4, ROW_P - 4, SLOT + 8, SLOT + 8); ctx.fillStyle = '#241a33'; ctx.fillRect(x, ROW_P, SLOT, SLOT);
-      const next = state.phase === 'plan' && state.plan.indexOf(null) === i, blink = next && Math.floor(state.t * 3) % 2 === 0;
-      ctx.fillStyle = blink ? '#f0b541' : '#5a4a7a';
-      for (let k = 0; k < SLOT; k += 12) { ctx.fillRect(x + k, ROW_P, 6, 3); ctx.fillRect(x + k, ROW_P + SLOT - 3, 6, 3); ctx.fillRect(x, ROW_P + k, 3, 6); ctx.fillRect(x + SLOT - 3, ROW_P + k, 3, 6); }
-    }
-    if (state.phase === 'plan') hot.push({ x, y: ROW_P, w: SLOT, h: SLOT, id: 'slot' + i });
-    if (it.result && it.done) {
-      const c = it.result.out === 'win' ? '#7ae87a' : it.result.out === 'loss' ? '#ff6a5a' : it.result.out === 'trade' ? '#ffd27a' : '#a898c8';
-      text(it.result.out === 'win' ? '勝' : it.result.out === 'loss' ? '負' : it.result.out === 'trade' ? '換' : '平', x + SLOT / 2, 240, 18, c, 'center', true);
-    }
+  const resolving = state.phase === 'resolve' && state.beat >= 0 && state.beat < BEATS;
+  for (let i = 0; i < BEATS; i++) {
+    const active = resolving && state.beat === i;
+    text(String(i + 1), SLOT_X[i] + SLOT / 2, 90, 15, active ? '#ffe6a8' : '#a898c8', 'center', true);
+    if (active) { ctx.fillStyle = 'rgba(255,230,150,0.3)'; ctx.fillRect(SLOT_X[i] - 9, ROW_E - 9, SLOT + 18, ROW_P + SLOT - ROW_E + 18); }
   }
+  // enemy row
+  state.intents.forEach(it => {
+    const x = SLOT_X[it.at];
+    if (it.hidden && !it.revealed) {
+      const w = spanW(MOVES[it.m].ph.length); frameW(x, ROW_E, w, '#6a5394'); icon('Q', x + w / 2 - 36, ROW_E + 12, 6);
+    } else {
+      const showReal = it.revealed && (!it.lie || state.bt > 0.12 * tune.beat_time || state.beat !== it.at);
+      moveBlock(x, ROW_E, showReal ? it.m : it.shown);
+      if (it.lie && it.revealed && showReal) textOut('假', x + SLOT - 10, ROW_E + 12, 18, '#c89ae8');
+    }
+  });
+  if (resolving) { // a broken enemy charge shows its stun over the heavy blow
+    state.ePh.forEach((ph, i) => { if (ph === 'STUN') { frameW(SLOT_X[i], ROW_E, SLOT, '#5a4a2a'); icon('STUN', SLOT_X[i] + 12, ROW_E + 12, 6); } });
+  }
+  // player row
+  const pc = cellsOf(state.plan), next = state.phase === 'plan' ? pc.indexOf(null) : -1;
+  const lifted = dragMoved() && state.drag.from >= 0 ? state.drag.from : -1;
+  if (dragMoved()) { const j = overSlot(); if (j >= 0) { const len = MOVES[state.drag.m].ph.length, at = Math.max(0, Math.min(j - (state.drag.part || 0), BEATS - len)); ctx.fillStyle = 'rgba(240,181,65,0.5)'; ctx.fillRect(SLOT_X[at] - 12, ROW_P - 12, spanW(len) + 24, SLOT + 24); } }
+  for (let i = 0; i < BEATS; i++) {
+    const x = SLOT_X[i];
+    if (pc[i] && pc[i].idx !== lifted) continue;
+    ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 4, ROW_P - 4, SLOT + 8, SLOT + 8); ctx.fillStyle = '#241a33'; ctx.fillRect(x, ROW_P, SLOT, SLOT);
+    ctx.fillStyle = next === i && Math.floor(state.t * 3) % 2 === 0 ? '#f0b541' : '#5a4a7a';
+    for (let k = 0; k < SLOT; k += 12) { ctx.fillRect(x + k, ROW_P, 6, 3); ctx.fillRect(x + k, ROW_P + SLOT - 3, 6, 3); ctx.fillRect(x, ROW_P + k, 3, 6); ctx.fillRect(x + SLOT - 3, ROW_P + k, 3, 6); }
+  }
+  state.plan.forEach((it, idx) => { if (idx !== lifted) moveBlock(SLOT_X[it.at], ROW_P, it.m); });
+  if (resolving) state.pPh.forEach((ph, i) => { if (ph === 'STUN') { frameW(SLOT_X[i], ROW_P, SLOT, '#5a4a2a'); icon('STUN', SLOT_X[i] + 12, ROW_P + 12, 6); } });
+  if (state.phase === 'plan') for (let i = 0; i < BEATS; i++) hot.push({ x: SLOT_X[i] - GAP / 2, y: ROW_P - 10, w: SLOT + GAP, h: SLOT + 20, id: 'slot' + i });
+  // results, or the preview while planning
+  if (state.phase === 'plan') drawPreview();
+  else state.results.forEach((r, i) => { if (r) chip(SLOT_X[i] + 24, 48, r.out, OUT_TXT[r.out]); });
   // figures
   const bob = Math.floor(state.t * 2.2) % 2;
   const ko = state.phase === 'end' ? Math.min(1, state.endT / 0.5) : 0;
@@ -558,7 +662,6 @@ function drawBattle() {
   ctx.fillStyle = 'rgba(20,10,20,0.45)'; ctx.fillRect(playerX() - 70, FEET - 6, 140, 10); ctx.fillRect(enemyX() - 80, FEET - 6, 160, 10);
   drawFigure('hero', pDead ? 'hurt' : state.pose.p, state.pose.p === 'idle' ? bob : 0, playerX(), FEET, false, state.flash.p > 0, pDead ? -ko * 1.45 : 0);
   drawFigure(state.enemy.kind, eDead ? 'hurt' : state.pose.e, state.pose.e === 'idle' ? (bob + 1) % 2 : 0, enemyX(), FEET, true, state.flash.e > 0, eDead ? ko * 1.45 : 0);
-  // fx
   for (const f of state.fx) {
     const k = f.t / f.life;
     if (f.kind === 'spark') { ctx.fillStyle = f.c; ctx.globalAlpha = 1 - k; ctx.fillRect(Math.round(f.x / 4) * 4, Math.round(f.y / 4) * 4, 8, 8); ctx.globalAlpha = 1; }
@@ -571,22 +674,21 @@ function drawBattle() {
   ctx.restore();
   drawHud();
 }
-let r2 = 7; function rng2() { r2 = (r2 * 16807) % 2147483647; return r2 / 2147483647; } // cosmetic only (shake), keeps rng() for gameplay
+let r2 = 7; function rng2() { r2 = (r2 * 16807) % 2147483647; return r2 / 2147483647; } // cosmetic only (shake, sparks); gameplay keeps rng()
 function bar(x, y, w, h, f, col) { ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 3, y - 3, w + 6, h + 6); ctx.fillStyle = '#4a2a3a'; ctx.fillRect(x, y, w, h); ctx.fillStyle = col; ctx.fillRect(x, y, Math.round(w * Math.max(0, f)), h); ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.fillRect(x, y, Math.round(w * Math.max(0, f)), 3); }
 function drawHud() {
-  // top bar
   ctx.fillStyle = 'rgba(26,16,38,0.85)'; ctx.fillRect(0, 0, W, 56);
   textOut('讀招', 24, 28, 30, '#f0b541', 'left');
   text(`第 ${state.idx + 1}/${state.order.length} 場 · ${KINDS[state.enemy.kind].name} · 第 ${state.turn} 回合`, 110, 28, 20, '#e8dcf8', 'left');
-  text('性格：' + ENEMY[state.enemy.kind].hint, W - 20, 28, 18, '#c8b8e8', 'right');
+  text('性格：' + ENEMY[state.enemy.kind].hint, W - 20, 28, 17, '#c8b8e8', 'right');
   // history
   ctx.fillStyle = '#1a1026'; ctx.fillRect(915, 73, 348, 156); ctx.fillStyle = '#261a38'; ctx.fillRect(918, 76, 342, 150);
   text('牠之前的出招', 934, 96, 16, '#a898c8', 'left');
   if (!state.history.length) text('（還沒看過）', 934, 130, 16, '#6a5a8a', 'left');
   state.history.forEach((h, r) => {
     const y = 112 + r * 27; text(r === 0 ? '上回' : `前${r + 1}`, 934, y + 11, 14, '#8a7aaa', 'left');
-    h.forEach((x, i) => { const k = x.heavy ? 'HVY' : x.a; ctx.fillStyle = x.heavy ? ACT_COL.HVY : ACT_COL[x.a]; ctx.fillRect(980 + i * 30, y, 24, 24); icon(k, 980 + i * 30, y, 2); if (x.hidden) { ctx.fillStyle = '#c89ae8'; ctx.fillRect(980 + i * 30, y + 22, 24, 2); } });
-    if (h.some(x => x.lie)) text('有說謊', 1080, y + 11, 13, '#c89ae8', 'left');
+    h.items.forEach(it => MOVES[it.m].ph.forEach((ph, k) => { const bx = 980 + (it.at + k) * 28; ctx.fillStyle = MOVES[it.m].col; ctx.fillRect(bx, y, 24, 24); icon(PH_ICON[ph], bx, y, 2); if (it.hidden) { ctx.fillStyle = '#c89ae8'; ctx.fillRect(bx, y + 22, 24, 2); } }));
+    if (h.items.some(x => x.lie)) text('有說謊', 1100, y + 11, 13, '#c89ae8', 'left');
   });
   // player hud
   ctx.fillStyle = 'rgba(26,16,38,0.8)'; ctx.fillRect(24, 576, 320, 132);
@@ -602,74 +704,94 @@ function drawHud() {
   }
   text(state.phase === 'plan' ? `這回合花 ${pc} · 剩 ${state.pst - pc}` : `下回合 +${tune.stamina_regen}${state.restBonus ? ' +' + state.restBonus : ''}`, 40, 692, 15, state.denyT > 0 ? '#ff6a5a' : '#c8b8e8', 'left');
   // enemy hud
-  ctx.fillStyle = 'rgba(26,16,38,0.8)'; ctx.fillRect(936, 576, 320, 60);
-  text(KINDS[state.enemy.kind].name, 952, 596, 20, '#f4f1e8', 'left'); text(`${state.enemy.hp}/${state.enemy.max}`, 1242, 596, 20, '#f4f1e8', 'right');
-  bar(952, 612, 290, 14, state.enemy.hp / state.enemy.max, '#e8413a');
-  // cards
-  CARDS.forEach((a, i) => {
-    const x = CARD_X[i], can = state.phase === 'plan' && planCost() + cost(a) <= state.pst && state.plan.includes(null);
-    const over = state.phase === 'plan' && mouse[0] >= x && mouse[0] < x + CARD_W && mouse[1] >= CARD_Y && mouse[1] < CARD_Y + CARD_H;
-    const y = CARD_Y - (over && can ? 10 : 0);
-    ctx.globalAlpha = state.phase !== 'plan' ? 0.55 : can ? 1 : 0.45;
-    box(x, y, CARD_W, CARD_H, '#f4ecd8');
-    ctx.fillStyle = ACT_COL[a]; ctx.fillRect(x + 6, y + 6, CARD_W - 12, 62); icon(a, x + CARD_W / 2 - 24, y + 13, 4);
-    text(ACT[a], x + CARD_W / 2, y + 86, 22, '#2a1a36', 'center', true);
-    text(`${i + 1}`, x + CARD_W - 12, y + 112, 13, '#9a8a7a', 'right');
-    ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 10, y - 10, 32, 32); ctx.fillStyle = '#f0b541'; ctx.fillRect(x - 7, y - 7, 26, 26);
-    text(String(cost(a)), x + 6, y + 7, 18, '#1a1026', 'center', true);
-    if (a === 'REST') text(`下回合 +${tune.rest_gain}`, x + CARD_W / 2, y + 110, 13, '#4a7a4a');
+  ctx.fillStyle = 'rgba(26,16,38,0.8)'; ctx.fillRect(946, 576, 310, 60);
+  text(KINDS[state.enemy.kind].name, 960, 596, 20, '#f4f1e8', 'left'); text(`${state.enemy.hp}/${state.enemy.max}`, 1242, 596, 20, '#f4f1e8', 'right');
+  bar(960, 612, 282, 14, state.enemy.hp / state.enemy.max, '#e8413a');
+  // action tray
+  if (state.phase === 'plan') textOut('點一下放進下一個空位 · 拖到時間軸任一格 · 拖出去收回 · 中間色塊是結果預覽', 640, 572, 14, '#e8dcf8');
+  PLAYER_MOVES.forEach((m, i) => {
+    const x = CARD_X[i], mv = MOVES[m], can = state.phase === 'plan' && planCost() + cost(m) <= state.pst;
+    const over = state.phase === 'plan' && !state.drag && mouse[0] >= x && mouse[0] < x + CARD_W && mouse[1] >= CARD_Y && mouse[1] < CARD_Y + CARD_H;
+    const y = CARD_Y - (over ? 6 : 0);
+    ctx.globalAlpha = state.phase !== 'plan' ? 0.5 : can ? 1 : 0.45;
+    box(x, y, CARD_W, CARD_H, mv.col, '#1a1026', 'rgba(255,255,255,0.3)');
+    if (mv.ph.length > 1) { icon(mv.ic[0], x + 4, y + 16, 3); icon(mv.ic[1], x + 44, y + 16, 3); textOut('2 格', x + CARD_W / 2, y + CARD_H - 10, 12, '#fff4e8'); }
+    else icon(mv.ic[0], x + CARD_W / 2 - 30, y + 8, 5);
+    ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 8, y - 8, 26, 26); ctx.fillStyle = '#f0b541'; ctx.fillRect(x - 5, y - 5, 20, 20);
+    text(String(cost(m)), x + 5, y + 5, 14, '#1a1026', 'center', true);
+    textOut(mv.name + (m === 'REST' ? ` +${tune.rest_gain}` : ''), x + CARD_W / 2, y + CARD_H + 17, 15, '#fff4e8');
     ctx.globalAlpha = 1;
-    if (state.phase === 'plan') hot.push({ x, y: CARD_Y - 10, w: CARD_W, h: CARD_H + 10, id: 'card' + a });
+    if (state.phase === 'plan') hot.push({ x, y: CARD_Y - 10, w: CARD_W, h: CARD_H + 10, id: 'card' + m });
   });
   // go button
-  const ready = state.phase === 'plan' && !state.plan.includes(null);
+  const ready = state.phase === 'plan' && planFull();
   ctx.globalAlpha = ready ? 1 : 0.45;
   box(1076, 652, 176, 54, ready ? (Math.floor(state.t * 2) % 2 ? '#e8534a' : '#c2413a') : '#7a3a3a', '#1a1026', '#ff8a7a');
   textOut('出招！', 1164, 680, 26, '#fff4e8'); ctx.globalAlpha = 1;
   if (state.phase === 'plan') hot.push({ x: 1076, y: 652, w: 176, h: 54, id: 'go' });
   hot.push({ x: 1196, y: 236, w: 64, h: 30, id: 'help' });
-  box(1200, 238, 56, 26, '#3a2a56'); text('H 剋制', 1228, 251, 14, '#e8dcf8');
-  if (state.turn === 1 && state.idx === 0 && state.phase === 'plan' && !state.plan[0]) {
-    textOut('看上面敵人的預告，排出你的三招 → 按「出招！」', 640, 432, 20, '#fff4d0');
+  box(1200, 238, 56, 26, '#3a2a56'); text('H 規則', 1228, 251, 14, '#e8dcf8');
+  if (state.turn === 1 && state.idx === 0 && state.phase === 'plan' && !state.plan.length) {
+    textOut('看敵人的預告，把動作排滿下方 4 格時間軸 → 按「出招！」', 640, 432, 20, '#fff4d0');
+  }
+  if (dragMoved()) {
+    const m = state.drag.m, w = MOVES[m].ph.length > 1 ? 130 : 72, x = mouse[0] - 36, y = mouse[1] - 36;
+    ctx.globalAlpha = 0.9; ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 3, y - 3, w + 6, 78); ctx.fillStyle = MOVES[m].col; ctx.fillRect(x, y, w, 72);
+    MOVES[m].ic.forEach((ic, k) => icon(ic, x + 6 + k * 60, y + 6, MOVES[m].ph.length > 1 ? 4.5 : 5)); ctx.globalAlpha = 1;
   }
   if (state.help) drawHelp();
 }
 function drawHelp() {
-  ctx.fillStyle = 'rgba(10,6,16,0.82)'; ctx.fillRect(0, 0, W, H);
-  box(250, 90, 780, 520, '#2a1e3e', '#f0b541');
-  textOut('剋制表（我 ↓ ／ 敵 →）', 640, 128, 28, '#f0b541');
-  const cols = ['ATK', 'DEF', 'BRK'], rows = ['ATK', 'DEF', 'BRK', 'REST'];
-  cols.forEach((c, i) => { ctx.fillStyle = ACT_COL[c]; ctx.fillRect(450 + i * 190, 160, 170, 40); text('敵 ' + ACT[c], 535 + i * 190, 180, 18, '#fff', 'center', true); });
+  ctx.fillStyle = 'rgba(10,6,16,0.85)'; ctx.fillRect(0, 0, W, H);
+  box(210, 60, 860, 600, '#2a1e3e', '#f0b541');
+  textOut('規則（我 ↓ ／ 敵 →）', 640, 94, 26, '#f0b541');
+  const cols = ['ATK', 'DEF', 'BRK'], rows = ['ATK', 'DEF', 'BRK', 'EVD', 'REST'];
+  cols.forEach((c, i) => { ctx.fillStyle = MOVES[c].col; ctx.fillRect(420 + i * 210, 118, 190, 34); text('敵 ' + MOVES[c].name, 515 + i * 210, 135, 17, '#fff', 'center', true); });
   rows.forEach((r, j) => {
-    ctx.fillStyle = ACT_COL[r]; ctx.fillRect(280, 214 + j * 74, 150, 62); text('我 ' + ACT[r], 355, 245 + j * 74, 18, '#fff', 'center', true);
+    const y = 160 + j * 58;
+    ctx.fillStyle = MOVES[r].col; ctx.fillRect(240, y, 160, 50); text('我 ' + MOVES[r].name, 320, y + 25, 17, '#fff', 'center', true);
     cols.forEach((c, i) => {
-      const res = resolveBeat(r, { a: c, heavy: false }); const col = res.out === 'win' ? '#2f6a3a' : res.out === 'loss' ? '#7a2a2a' : res.out === 'trade' ? '#6a5a2a' : '#3a3450';
-      ctx.fillStyle = col; ctx.fillRect(450 + i * 190, 214 + j * 74, 170, 62);
-      text(res.label, 535 + i * 190, 236 + j * 74, 17, '#fff');
-      text(`我 -${res.pd}  敵 -${res.ed}`, 535 + i * 190, 258 + j * 74, 14, '#e8dcf8');
+      const res = beatOutcome(r, c), col = OUT_COL[res.out];
+      ctx.fillStyle = col; ctx.fillRect(420 + i * 210, y, 190, 50);
+      text(res.label, 515 + i * 210, y + 17, 16, '#fff');
+      text(`我 -${res.pd}  敵 -${res.ed}`, 515 + i * 210, y + 37, 13, '#e8dcf8');
     });
   });
-  text(`重擊：盾兵的強力攻擊，傷害 ${tune.heavy_dmg}；防禦擋下仍受 ${tune.heavy_chip} 且無法反擊。`, 640, 530, 16, '#ffb0a0');
-  text('紫色「?」是藏起來的招，要靠性格和之前的出招去猜。按 H 或點一下關閉', 640, 570, 16, '#c8b8e8');
+  const lines = [
+    [`蓄力斬（2 格）：第 1 格蓄力，第 2 格重斬 ${tune.chg_dmg}（打防禦也穿過 ${tune.chg_chip}）。`, '#ffb0c8'],
+    [`打斷：蓄力或舉盾的那格，被「破防」或重擊打中才會中斷；普通攻擊只會造成傷害。被打斷的下一格是「硬直」。`, '#ffe6a8'],
+    [`敵人的長招：蓄力重劈、假蓄力（蓄力後收成防禦）、盾衝、盾牆、佯攻、突襲。重擊 ${tune.heavy_dmg}，防禦擋下仍受 ${tune.heavy_chip}。`, '#ffb0a0'],
+    ['紫色「?」看得出長度，但同長度的招不只一種：預覽會列出每格可能的結果。按 H 或點一下關閉', '#c8b8e8'],
+  ];
+  lines.forEach(([s, c], i) => text(s, 640, 470 + i * 44, 15, c));
 }
 
 // ---- Scenes ---------------------------------------------------------------------------
 function handleFightInput() {
   if (pressed('KeyH')) state.help = !state.help;
-  let click = clicks.shift();
-  if (state.help) { if (click) state.help = false; return; }
-  if (click) {
-    const id = hotAt(click[0], click[1]);
-    if (id === 'help') state.help = true;
-    else if (state.phase === 'plan' && id) {
-      if (id.startsWith('card')) addPlan(id.slice(4));
-      else if (id.startsWith('slot')) removePlan(Number(id.slice(4)));
-      else if (id === 'go') commit();
+  while (ptrQ.length) {
+    const [kind, x, y] = ptrQ.shift();
+    if (state.help) { if (kind === 'down') state.help = false; continue; }
+    const id = hotAt(x, y);
+    if (kind === 'down') {
+      state.drag = null;
+      if (id === 'help') state.help = true;
+      else if (state.phase === 'plan' && id) {
+        if (id.startsWith('card')) state.drag = { m: id.slice(4), from: -1, part: 0, x0: x, y0: y };
+        else if (id.startsWith('slot')) { const c = cellsOf(state.plan)[+id.slice(4)]; if (c) state.drag = { m: c.m, from: c.idx, part: c.k, x0: x, y0: y, cell: +id.slice(4) }; }
+        else if (id === 'go') commit();
+      }
+    } else if (state.drag) {
+      const d = state.drag; state.drag = null;
+      if (state.phase !== 'plan') continue;
+      if (Math.hypot(x - d.x0, y - d.y0) < 10) { if (d.from < 0) addPlan(d.m); else removeAt(d.cell); } // a tap
+      else if (id && id.startsWith('slot')) placeAt(+id.slice(4) - d.part, d.m, d.from);          // dropped on the timeline
+      else if (d.from >= 0) { state.plan.splice(d.from, 1); SFX.unplace(); }                        // dragged off it
     }
   }
   if (state.phase !== 'plan') return;
-  ['Digit1', 'Digit2', 'Digit3', 'Digit4'].forEach((k, i) => { if (pressed(k) || pressed('Numpad' + (i + 1))) addPlan(CARDS[i]); });
-  if (pressed('Backspace')) removePlan();
+  PLAYER_MOVES.forEach((m, i) => { if (pressed('Digit' + (i + 1)) || pressed('Numpad' + (i + 1))) addPlan(m); });
+  if (pressed('Backspace')) removeLast();
   if (pressed('Enter') || pressed('Space')) commit();
 }
 function updateFx(dt) {
@@ -694,7 +816,7 @@ const scenes = {
   },
   title: {
     update() {
-      clicks.length = 0;
+      ptrQ.length = 0;
       if (pressed('Enter') || pressed('Space')) { reset(); scene = 'play'; }
       ['Digit1', 'Digit2', 'Digit3'].forEach((k, i) => { if (pressed(k)) { reset(ORDER[i]); scene = 'play'; } });
       state.t += STEP;
@@ -703,7 +825,7 @@ const scenes = {
       ctx.drawImage(BG, 0, 0, W, H);
       ctx.fillStyle = 'rgba(20,10,30,0.55)'; ctx.fillRect(0, 0, W, H);
       textOut(TITLE, W / 2, 120, 96, '#f0b541');
-      text('敵人會預告接下來的三招，其中有的藏起來了。讀懂牠，排出你的三招。', W / 2, 205, 22, '#f4ecd8');
+      text('敵人會預告接下來 4 格的出招，有的藏起來了。讀懂牠的節奏，排出你的時間軸。', W / 2, 205, 22, '#f4ecd8');
       const b = Math.floor(state.t * 2.2) % 2;
       drawFigure('hero', 'idle', b, 380, 470, false);
       drawFigure('berserker', 'idle', (b + 1) % 2, 900, 470, true);
@@ -745,14 +867,14 @@ const scenes = {
 };
 function endCard(title, col, hint) {
   ctx.fillStyle = 'rgba(10,6,16,0.75)'; ctx.fillRect(0, 0, W, H);
-  box(390, 150, 500, 400, '#2a1e3e', '#f0b541');
-  textOut(title, W / 2, 210, 64, col); text(state.gained, W / 2, 270, 22, '#f4ecd8');
+  box(390, 140, 500, 420, '#2a1e3e', '#f0b541');
+  textOut(title, W / 2, 200, 64, col); text(state.gained, W / 2, 260, 22, '#f4ecd8');
   const s = state.stats, rate = s.beats ? Math.round(100 * s.win / s.beats) : 0;
-  text(`對決 ${s.beats} 次：勝 ${s.win} · 換 ${s.trade} · 平 ${s.even} · 負 ${s.loss}`, W / 2, 330, 20, '#e8dcf8');
-  text(`讀招成功率 ${rate}%`, W / 2, 370, 26, '#f0b541', 'center', true);
-  text(`猜「?」：${s.guessedRight}/${s.guessed} 沒吃虧`, W / 2, 410, 20, '#c89ae8');
-  text(`總傷害 ${state.score}`, W / 2, 445, 18, '#c8b8e8');
-  text(hint, W / 2, 505, 20, '#fff4d0');
+  text(`對決 ${s.beats} 拍：勝 ${s.win} · 換 ${s.trade} · 平 ${s.even} · 負 ${s.loss}`, W / 2, 320, 20, '#e8dcf8');
+  text(`讀招成功率 ${rate}%`, W / 2, 360, 26, '#f0b541', 'center', true);
+  text(`猜「?」：${s.guessedRight}/${s.guessed} 拍沒吃虧`, W / 2, 400, 20, '#c89ae8');
+  text(`打斷敵人蓄力 ${s.breaks} 次 · 總傷害 ${state.score}`, W / 2, 436, 18, '#c8b8e8');
+  text(hint, W / 2, 500, 20, '#fff4d0');
 }
 
 // ---- Loop -----------------------------------------------------------------------------
@@ -777,7 +899,8 @@ window.game = {
   get state() { return state; },
   press(code) { hit.add(code); },
   hold(code, on) { on ? down.add(code) : down.delete(code); },
-  click(x, y) { clicks.push([x, y]); },
+  click(x, y) { ptrQ.push(['down', x, y], ['up', x, y]); },
+  drag(x0, y0, x1, y1) { ptrQ.push(['down', x0, y0], ['up', x1, y1]); },
   get events() { return events; },
   step(n = 1, draw = true, alpha = 1) {
     for (let i = 0; i < n; i++) step();
