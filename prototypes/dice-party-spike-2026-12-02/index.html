@@ -700,7 +700,7 @@ function foeX(k) { const n = state.foes.length; return FOE_X[n] ? FOE_X[n][k] : 
 function heartBar(x, y, w, h, hp, max, lose = []) { // hit points as cells; `lose` is [count, color] runs counted back from the last full cell: those blink, they go this turn
   const tint = []; lose.forEach(([n, c]) => { for (let j = 0; j < n; j++) tint.push(c); });
   ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4); const cw = w / max;
-  for (let i = 0; i < max; i++) { ctx.fillStyle = i >= hp ? '#4a2a3a' : tint[hp - 1 - i] ? (Math.floor(state.t * 3) % 2 ? tint[hp - 1 - i] : '#8a3a3a') : '#e8413a'; ctx.fillRect(Math.round(x + i * cw), y, Math.max(1, Math.round(cw) - 1), h); }
+  for (let i = 0; i < max; i++) { ctx.fillStyle = i >= hp ? '#4a2a3a' : tint[hp - 1 - i] ? (Math.floor(state.t * 3) % 2 ? tint[hp - 1 - i] : '#e8413a') : '#e8413a'; /* blinks between its color and plain red: never dark, so it never looks already gone */ ctx.fillRect(Math.round(x + i * cw), y, Math.max(1, Math.round(cw) - 1), h); }
 }
 function faceTile(x, y, s, f, edge) { // one face: its color, its icon, its number in the corner
   ctx.fillStyle = edge || '#1a1026'; ctx.fillRect(x - 3, y - 3, s + 6, s + 6);
