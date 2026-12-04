@@ -8,7 +8,7 @@
 const {chromium}=require('playwright');const fs=require('fs');
 const [form,seed,file]=process.argv.slice(2),all=process.argv.includes('--all');
 const acts=JSON.parse(fs.readFileSync(file,'utf8'));
-(async()=>{const b=await chromium.launch();const p=await b.newPage();const errs=[];p.on('pageerror',e=>errs.push(e.message));
+(async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1280,height:720}});const errs=[];p.on('pageerror',e=>errs.push(e.message));
 await p.goto('file:///home/user/New-game/prototypes/dice-party-spike-2026-12-02/index.html?manual=1'+(process.env.ATK?'&atk='+process.env.ATK:'')+'&seed='+seed);
 const out=await p.evaluate(([form,acts,all])=>{chosenForm=form;reset();scene='play';const log=[];
  const fname=f=>FACE[f.m].name+(f.n||'')+(f.t?'·挑釁':'');
@@ -33,4 +33,5 @@ const out=await p.evaluate(([form,acts,all])=>{chosenForm=form;reset();scene='pl
   if(state.hint)note=state.hint; settle();
   log.push('> '+JSON.stringify(a)+(note?'  ✗ '+note:'')+'\n'+show());}
  return all?log.join('\n\n'):log[log.length-1];},[form,acts,all]);
+if(process.env.SHOT){await p.evaluate(()=>{for(let i=0;i<120;i++)game.step(1,i===119);});await p.screenshot({path:process.env.SHOT});} // SHOT=<file.png>: also save what the player would see
 console.log(out);if(errs.length)console.log('ERRORS',errs);await b.close();})();
