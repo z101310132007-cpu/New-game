@@ -37,9 +37,11 @@ window.CONFIG = {
     berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
     shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
     trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'PSN1', 'DMG3', 'BLANK'] }, // PSN n = 毒: n more layers on one foe; each layer costs a hit point at the end of every turn, shields or not, until the fight ends
+    assassin:  { name: '刺客',   fig: 'assassin',  color: '#7a8a9a', hp: 5, faces: ['STB2', 'STB2', 'DMG2', 'DMG1', 'SHD1', 'BLANK'] }, // STB n = 趁虛: a blow doubled on someone below full hit points or poisoned
+    monk:      { name: '僧侶',   fig: 'monk',      color: '#f0d8a0', hp: 6, faces: ['CURE2', 'HEAL3', 'HEAL2', 'DMG2', 'DMG1', 'BLANK'] }, // CURE n = 祈福: mends n and clears poison
   },
   // foe_attack_only 3 (套路): a foe does not throw its die; it walks the six faces in this order, turn after turn (indices into faces).
-  routine: { sword: [0, 4, 1, 3, 2], fist: [0, 2, 4, 1, 3], grunt: [0, 2, 3, 1, 2], berserker: [2, 1, 3, 0], shield: [1, 3, 4, 0, 3], trickster: [0, 2, 1, 4, 3] }, // a routine may repeat or leave out faces: one that guards never guards twice running
+  routine: { sword: [0, 4, 1, 3, 2], fist: [0, 2, 4, 1, 3], grunt: [0, 2, 3, 1, 2], berserker: [2, 1, 3, 0], shield: [1, 3, 4, 0, 3], trickster: [0, 2, 1, 4, 3], assassin: [3, 0, 4, 2, 1], monk: [3, 0, 4, 1, 3] }, // a routine may repeat or leave out faces: one that guards never guards twice running
   start_forms: ['sword', 'fist'], // the 骰魔's first shell, picked on the title screen
   start_dice: ['grunt'],          // dice the 骰魔 starts with besides its shell's own (each takes a soul slot)
   start_puppets: [],              // puppets it starts the run with: none, the 骰魔 begins alone
@@ -47,5 +49,5 @@ window.CONFIG = {
   foe_hp_bonus: [1, 2, 2, 3], // extra hit points for every foe, by fight
   foe_hp_bonus_atk: [1, 2, 2, 3], // the same, when foe_attack_only is on (foes that never idle hit harder, so they get less)
   foe_hp_bonus_routine: [1, 3, 3, 4], // the same, in routine mode (foes rest on their blank faces, so they get more)
-  fights: [['grunt', 'rival'], ['berserker', 'grunt'], ['shield', 'trickster', 'berserker'], ['berserker', 'berserker', 'trickster']],
+  fights: [['grunt', 'rival'], ['berserker|assassin', 'grunt'], ['shield', 'trickster|monk', 'berserker|assassin'], ['berserker', 'berserker|monk', 'trickster|assassin']], // 'a|b' = one of the two, picked by the seed
 };

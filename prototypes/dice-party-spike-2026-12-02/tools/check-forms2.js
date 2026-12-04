@@ -1,0 +1,31 @@
+// PROTOTYPE - NOT FOR PRODUCTION
+// Scenario check for 刺客 (趁虛) and 僧侶 (祈福). Usage: node tools/check-forms2.js  (saves evidence/forms2.png, figures.png, help.png)
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1280,height:720}});const e=[];p.on('pageerror',x=>e.push(x.message));
+const G='file:///home/user/New-game/prototypes/dice-party-spike-2026-12-02/index.html',E='/home/user/New-game/prototypes/dice-party-spike-2026-12-02/evidence/';
+await p.goto(G+'?manual=1&seed=3');
+console.log(await p.evaluate(()=>{chosenForm='sword';reset();scene='play';state.party.push(unit('assassin'));state.party.push(unit('monk'));state.idx=2;startFight();
+const P=state.party,out=[];let F=state.foes;F.length=0;['shield','assassin','monk'].forEach(k=>{const f=unit(k);f.max=f.hp+=3;F.push(f)});
+const D=(m,n,kind,owner)=>({m,n,kind,owner,used:false,locked:false});
+const setup=()=>{state.phase='plan';F.forEach(f=>{f.hp=f.max;f.shield=0;f.cover=-1;f.block=false;f.done=false;f.poison=0;f.deadT=null;f.intent={m:'SHD',n:0};f.done=true});P.forEach(u=>{u.hp=u.max;u.shield=0;u.block=false;u.poison=0;u.deadT=null});state.undo=[]};
+const st=()=>P.map((u,i)=>FORMS[u.kind].name+' 血'+u.hp+'/'+u.max+(u.poison?' 毒'+u.poison:'')+(u.shield?' 護'+u.shield:'')+(u.block?' 格擋':'')+' 頭上-'+expected(i)).join(' | ');
+const fs=()=>F.map(f=>FORMS[f.kind].name+' 血'+f.hp+'/'+f.max+(f.poison?' 毒'+f.poison:'')+(f.shield?' 護'+f.shield:'')+(f.block?' 格擋':'')).join(' | ');
+const run=()=>{commit();let n=0;while(n++<5000&&(state.phase==='resolve'))game.step(1,false);};
+setup();state.slots=[D('STB',2,'assassin',1),D('STB',2,'assassin',1),D('DMG',1,'sword',0),D('PSN',1,'trickster',0),D('STB',2,'assassin',1)];
+out.push('我方趁虛2 打滿血盾兵: '+(useDie(0,'foe',0),fs()));out.push('再一顆趁虛2 打已受傷的盾兵(應-4): '+(useDie(1,'foe',0),fs()));undo();undo();
+useDie(3,'foe',1);out.push('先毒刺客，再趁虛2(應-4): '+(useDie(4,'foe',1),fs()));
+setup();F[0].shield=3;F[0].hp-=1;state.slots=[D('STB',2,'assassin',1)];out.push('受傷的盾兵有護3，趁虛2(4點先扣護盾，應掉1): '+(useDie(0,'foe',0),fs()));
+setup();F[2].block=true;F[2].hp-=1;state.slots=[D('STB',2,'assassin',1)];out.push('敵方格擋擋趁虛: '+(useDie(0,'foe',2),fs()));
+setup();F[1].cover=0;F[1].hp-=2;state.slots=[D('STB',2,'assassin',1)];out.push('盾兵替受傷的刺客挨趁虛(盾兵滿血，應只-2): '+(useDie(0,'foe',1),fs()));
+setup();F[0].intent={m:'DMG',n:1};F[0].target=2;F[0].done=false;F[1].intent={m:'STB',n:2};F[1].target=2;F[1].done=false;state.slots=[D('SHD',1,'grunt',0),D('BLK',0,'sword',0)];
+out.push('敵：盾兵砍1→僧侶，刺客趁虛2→僧侶(滿血；前一刀先砍傷，應 1+4=5): '+st());useDie(0,'me',2);out.push('給僧侶護1(第一刀被擋掉、沒受傷，趁虛不加倍，應 2): '+st());
+run();out.push('結算: '+P.map(u=>FORMS[u.kind].name+' '+u.hp+'/'+u.max).join(' | '));
+setup();F[1].intent={m:'STB',n:2};F[1].target=0;F[1].done=false;P[0].hp-=1;state.slots=[D('BLK',0,'sword',0),D('CURE',2,'monk',2)];out.push('趁虛2→受傷的劍士(應4): '+st());useDie(1,'me',0);out.push('祈福2 補滿後(應2): '+st());useDie(0,'me',0);out.push('再格擋(應0): '+st());
+setup();P[1].poison=2;P[1].hp=3;state.slots=[D('CURE',2,'monk',2),D('HEAL',2,'monk',2)];useDie(1,'me',1);out.push('療2 給中毒的刺客(毒還在): '+st());useDie(0,'me',1);out.push('祈福2(毒清掉): '+st());undo();out.push('復原: '+st());
+setup();F[2].poison=3;F[2].hp=4;F[2].intent={m:'CURE',n:2};F[2].target=2;F[2].done=false;state.slots=[];run();out.push('敵方僧侶祈福自己(4+2、毒清掉、回合結束不再掉): '+fs());
+return out.join('\n');}),e);
+await p.evaluate(()=>{state.phase='plan';const F=state.foes,P=state.party;F.forEach(f=>{f.hp=f.max;f.poison=0;f.shield=0;f.done=false});P.forEach(u=>{u.hp=u.max;u.poison=0;u.shield=0;u.block=false;u.pose='idle'});
+ F[0].intent={m:'SHD',n:2,t:true};F[0].done=true;F[0].shield=2;F[1].intent={m:'STB',n:2};F[1].target=1;F[2].intent={m:'CURE',n:2};F[2].target=2;F[2].hp-=3;P[1].hp-=2;
+ state.slots=[{m:'DMG',n:2,kind:'sword',owner:0,used:false,locked:false},{m:'STB',n:2,kind:'assassin',owner:1,used:false,locked:false},{m:'CURE',n:2,kind:'monk',owner:2,used:false,locked:false}];state.fx=[];state.rollT=-9;mouse=[-1,-1];lastTap=[-1,-1];state.t+=2;drawFrame()});
+await p.screenshot({path:E+'forms2.png'});
+await p.evaluate(()=>{state.help=true;drawFrame()});await p.screenshot({path:E+'help.png'});
+await p.goto(G+'?manual=1&scene=figures');await p.screenshot({path:E+'figures.png'});await b.close();})();

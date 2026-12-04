@@ -4,18 +4,19 @@ const {chromium}=require('playwright');
 const G='file:///home/user/New-game/prototypes/dice-party-spike-2026-12-02/index.html';
 const out='/home/user/New-game/prototypes/dice-party-spike-2026-12-02/evidence';require('fs').mkdirSync(out,{recursive:true});
 const bot=`(function(){const s=state;
- const threat=f=>f.hp<=0||f.done?0:f.intent.m==='DMG'?f.intent.n:f.intent.m==='AOE'?f.intent.n*alive(s.party).length:f.intent.m==='HEAL'?1:f.intent.m==='PSN'?f.intent.n*3:0;
+ const threat=f=>f.hp<=0||f.done?0:f.intent.m==='DMG'?f.intent.n:f.intent.m==='STB'?f.intent.n*2:f.intent.m==='AOE'?f.intent.n*alive(s.party).length:f.intent.m==='HEAL'?1:f.intent.m==='PSN'?f.intent.n*3:0;
  let g=0;while(s.rerolls>0&&s.slots.some(d=>d.m==='BLANK')&&g++<5){s.slots.forEach(d=>{if(d.m!=='BLANK')d.locked=true;});reroll();}
  if(window.SAC){const b=s.party[0];const shd=s.slots.filter(d=>d.m==='SHD').reduce((t,d)=>t+d.n,0);s.party.forEach((u,j)=>{if(j>0&&u.hp>0&&u.breaking)sacrifice(j);});if(incoming(0)-b.shield-shd>=b.hp){const ps=s.party.map((u,j)=>j).filter(j=>j>0&&s.party[j].hp>0).sort((a,c)=>s.party[c].hp-s.party[a].hp);if(ps.length)sacrifice(ps[0]);}}
- const order=s.slots.map((d,i)=>i).filter(i=>s.slots[i].m!=='BLANK').sort((a,b)=>{const r=m=>m==='DMG'||m==='AOE'?0:1;return r(s.slots[a].m)-r(s.slots[b].m);});
+ const order=s.slots.map((d,i)=>i).filter(i=>s.slots[i].m!=='BLANK').sort((a,b)=>{const r=m=>m==='AOE'||m==='PSN'?0:m==='DMG'?1:m==='STB'?2:3;return r(s.slots[a].m)-r(s.slots[b].m);});
  for(const i of order){if(s.phase!=='plan')break;const d=s.slots[i];
-  if(d.m==='DMG'){const fs=s.foes.map((f,k)=>k).filter(k=>s.foes[k].hp>0);const kill=fs.filter(k=>s.foes[k].hp+s.foes[k].shield<=d.n).sort((a,b)=>threat(s.foes[b])-threat(s.foes[a]));
+  if(d.m==='STB'){const fs=s.foes.map((f,k)=>k).filter(k=>s.foes[k].hp>0);const v=k=>weak(s.foes[k])?d.n*2:d.n;const kill=fs.filter(k=>s.foes[k].hp+s.foes[k].shield<=v(k)).sort((a,b)=>threat(s.foes[b])-threat(s.foes[a]));useDie(i,'foe',kill.length?kill[0]:fs.sort((a,b)=>v(b)-v(a)||threat(s.foes[b])-threat(s.foes[a]))[0]);}
+  else if(d.m==='DMG'){const fs=s.foes.map((f,k)=>k).filter(k=>s.foes[k].hp>0);const kill=fs.filter(k=>s.foes[k].hp+s.foes[k].shield<=d.n).sort((a,b)=>threat(s.foes[b])-threat(s.foes[a]));
    const k=kill.length&&threat(s.foes[kill[0]])>0?kill[0]:fs.sort((a,b)=>threat(s.foes[b])-threat(s.foes[a])||s.foes[a].hp-s.foes[b].hp)[0];const tk=s.foes.findIndex(f=>f.hp>0&&f.taunt);useDie(i,'foe',tk>=0?tk:k);}
   else if(d.m==='AOE'){useDie(i,'foe',s.foes.findIndex(f=>f.hp>0));}
   else if(d.m==='PSN'){const fs=s.foes.map((f,k)=>k).filter(k=>s.foes[k].hp>0);useDie(i,'foe',fs.sort((a,b)=>(s.foes[b].hp-s.foes[b].poison)-(s.foes[a].hp-s.foes[a].poison))[0]);}
   else if(d.m==='BLK'){useDie(i,'me',d.owner);}
   else if(d.m==='SHD'){const ms=s.party.map((u,j)=>j).filter(j=>s.party[j].hp>0);const t=ms.sort((a,b)=>(Math.max(0,incoming(b)-s.party[b].shield)+(b===0?0.5:0))-(Math.max(0,incoming(a)-s.party[a].shield)+(a===0?0.5:0)))[0];useDie(i,'me',t);}
-  else if(d.m==='HEAL'){const ms=s.party.map((u,j)=>j).filter(j=>s.party[j].hp>0&&s.party[j].hp<s.party[j].max);if(ms.length)useDie(i,'me',ms.sort((a,b)=>s.party[a].hp/s.party[a].max-s.party[b].hp/s.party[b].max)[0]);}}
+  else if(d.m==='HEAL'||d.m==='CURE'){const ms=s.party.map((u,j)=>j).filter(j=>s.party[j].hp>0&&(s.party[j].hp<s.party[j].max||(d.m==='CURE'&&s.party[j].poison)));if(ms.length)useDie(i,'me',ms.sort((a,b)=>s.party[a].hp/s.party[a].max-s.party[b].hp/s.party[b].max)[0]);}}
  if(s.phase==='plan')commit();})()`;
 (async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1280,height:720}});
 const errs=[];p.on('pageerror',e=>errs.push(e.message));
