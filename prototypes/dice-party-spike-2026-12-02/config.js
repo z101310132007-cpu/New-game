@@ -37,8 +37,8 @@ window.CONFIG = {
     berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
     shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
     trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'PSN1', 'DMG3', 'BLANK'] }, // PSN n = 毒: n more layers on one foe (not a blow: no parry, cover or shield stops it); each layer costs a hit point at the end of every turn, shields or not, until the fight ends
-    villager:  { name: '村民',   fig: 'villager',  color: '#c8b888', hp: 4, tier: 1, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'BLANK', 'BLANK'] },
-    thief:     { name: '小偷',   fig: 'thief',     color: '#a89878', hp: 3, tier: 1, faces: ['DMG2', 'DMG2', 'DMG1', 'SHD1', 'BLANK', 'BLANK'] },
+    villager:  { name: '村民',   fig: 'villager',  color: '#c8b888', hp: 4, tier: 1, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'DMG1', 'BLANK'] }, // one blank, not two: with only two dice a turn of nothing was the dull part of the first fight
+    thief:     { name: '小偷',   fig: 'thief',     color: '#a89878', hp: 3, tier: 1, faces: ['DMG2', 'DMG2', 'DMG1', 'SHD1', 'DMG1', 'BLANK'] },
     knight:    { name: '騎士',   fig: 'knight',    color: '#f0e0b0', hp: 10, tier: 3, faces: ['DMG4', 'DMG3', 'AOE2', 'SHD3', 'BLK', 'BLANK'] }, // leads the hunt that comes once the 骰魔 has a name
     assassin:  { name: '刺客',   fig: 'assassin',  color: '#7a8a9a', hp: 5, faces: ['STB2', 'STB2', 'DMG2', 'DMG1', 'SHD1', 'BLANK'] }, // STB n = 趁虛: a blow; on someone below full hit points or poisoned, what gets past the shield is doubled
     cultist:   { name: '邪教徒', fig: 'cultist',   color: '#b85a6a', hp: 6, faces: ['DRN2', 'DRN3', 'DMG2', 'AOE1', 'SHD1', 'BLANK'] }, // DRN n = 汲取: a blow whose thrower mends by what it took
