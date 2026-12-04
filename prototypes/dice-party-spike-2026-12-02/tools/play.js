@@ -20,13 +20,13 @@ const out=await p.evaluate(([form,acts,all])=>{chosenForm=form;reset();scene='pl
   const L=['--- '+state.place+'（第'+(state.idx+1)+'/'+CONFIG.fights.length+'場）第'+state.turn+'回合 · 重擲剩'+state.rerolls+(solo()?' · 孤魂':'')+' ---'];
   state.party.forEach((u,i)=>{if(u.gone)return;const inc=incoming(i);L.push('我方 p'+i+' '+(u.body?'骰魔·':'傀儡·')+FORMS[u.kind].name+' 血'+u.hp+'/'+u.max+(u.shield?' 護'+u.shield:'')+(u.block?' [格擋]':'')+(u.poison?' 毒'+u.poison:'')+(u.hp<=0?' [倒下]':expected(i)?' ← 將受'+expected(i):''));});
   state.foes.forEach((f,k)=>{L.push('敵人 f'+k+' '+FORMS[f.kind].name+' 血'+f.hp+'/'+f.max+(f.shield?' 護'+f.shield:'')+(f.block?' [格擋]':'')+(f.poison?' 毒'+f.poison:'')+(f.hp<=0?' [倒下]':' 意圖:'+fname(f.intent)+(blade(f.intent.m)||f.intent.m==='PSN'?'→p'+f.target:f.intent.m==='AOE'?'→全隊':f.intent.m==='HEAL'||f.intent.m==='CURE'?'→治療f'+f.target:f.intent.m==='SHD'?'(已護f'+f.target+')':'')+(f.cover>=0&&state.foes[f.cover].hp>0?' [紅色驚嘆號]':'')));});
-  L.push('骰子：'+state.slots.map((d,i)=>'s'+i+'['+(state.party[d.owner].body?(d.kind!==state.party[0].kind?'骰魔取自'+d.kind:'骰魔'):'p'+d.owner)+'] '+fname(d)+(d.used?'(用過)':'')+(d.locked?'(鎖)':'')).join(' | '));
+  L.push('骰子：'+state.slots.map((d,i)=>'s'+i+'['+(state.party[d.owner].body?(d.j>0?'骰魔取自'+d.kind:'骰魔'):'p'+d.owner)+'] '+fname(d)+(d.m==='LOAD'?'(這回合不能用)':d.used?'(用過)':'')+(d.locked?'(鎖)':'')).join(' | '));
   return L.join('\n');};
  log.push(show());
  for(const a of acts){const [t,x,y,z]=a;let note='';const before=state.hint;state.hint='';
   if(scene!=='play'){log.push('(遊戲已結束，忽略 '+JSON.stringify(a)+')');continue;}
   if(state.phase==='route'){if(t==='go')chooseRoute(x);else note='要先選去哪裡：["go",0] 或 ["go",1]';}
-  else if(state.phase==='reward'){const rel=r=>r?[r[0],r[1]]:undefined;
+  else if(state.phase==='reward'){const rel=r=>r?[r[0],r[1]]:undefined;const bad=r=>r&&!((r[0]==='p'&&r[1]>0&&r[1]<state.party.length)||(r[0]==='x'&&r[1]>=0&&r[1]<state.party[0].extra.length));if((t==='ctrl'||t==='take')&&bad(y)){note='沒有這一格可以放掉';log.push('> '+JSON.stringify(a)+'  ✗ '+note+'\n'+show());continue;}
    if(t==='swap'){swapShell(x);nextFight();}else if(t==='ctrl'){if(soulFull()&&!y)note='魂格滿了，要指定放掉哪一格';else{control(x,rel(y));nextFight();}}
    else if(t==='take'){if(soulFull()&&!y)note='魂格滿了，要指定放掉哪一格';else{takeDie(x,rel(y));nextFight();}}else if(t==='skip')nextFight(tune.skip_heal);else note='戰利品畫面不能做這個';}
   else if(t==='lock')toggleLock(x);else if(t==='reroll')reroll();else if(t==='use')useDie(x,y,z);else if(t==='sac')sacrifice(x);else if(t==='undo')undo();else if(t==='end')commit();else note='不認得的動作';

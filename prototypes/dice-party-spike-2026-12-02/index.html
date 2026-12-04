@@ -429,7 +429,7 @@ const ease = x => 1 - (1 - x) * (1 - x);
 let scene, state;
 function unit(kind) { const F = FORMS[kind]; return { kind, hp: F.hp, max: F.hp, shield: 0, poison: 0, pose: 'idle', poseT: -9, flash: 0, die: null, deadT: null }; }
 function reset() {
-  seed = Number(params.get('seed')) || CONFIG.seed;
+  seed = Number(params.get('seed')) || CONFIG.seed || ((Date.now() % 2147483646) + 1); // no seed given: a new run every time
   const body = unit(chosenForm); body.body = true; body.extra = [...CONFIG.start_dice];
   state = {
     t: 0, idx: 0, turn: 1, party: [body, ...CONFIG.start_puppets.map(unit)], foes: [], sel: null, rerolls: 0, undo: [], queue: [],
@@ -514,7 +514,7 @@ function newTurn() {
   if (!tune.foe_attack_only && alive(state.foes).length === 1 && state.idx + 1 < CONFIG.fights.length) { const f = alive(state.foes)[0]; if (f.intent.m === 'SHD' || f.intent.m === 'HEAL') { f.intent = { m: 'FLEE', n: 0 }; f.target = null; f.done = true; } } // alone, it would rather run than guard or mend (in the last fight there is nowhere left to run)
   alive(state.foes).forEach(f => { // once all have rolled: a shield goes to the ally about to strike hardest, else to itself
     const I = f.intent; if (I.m !== 'SHD') return;
-    const hit = o => o.intent.m === 'DMG' ? o.intent.n : o.intent.m === 'AOE' ? o.intent.n + 0.5 : 0;
+    const hit = o => blade(o.intent.m) ? o.intent.n : o.intent.m === 'AOE' ? o.intent.n + 0.5 : 0; // any blow counts, not only a plain 砍
     const best = (tune.foe_attack_only === 3 && !I.t) ? f : alive(state.foes).filter(o => o !== f && hit(o) > 0).sort((x, y) => hit(y) - hit(x) || x.shield - y.shield)[0] || f;
     f.target = state.foes.indexOf(best); f.done = true; // a foe's shield is up at once
     if (I.t && best !== f) { f.shield += I.n; best.cover = state.foes.indexOf(f); } // 挑釁護, same rule as ours: the thrower keeps the shield and takes the single blows aimed at the one it covers
@@ -567,7 +567,7 @@ function useDie(i, side, k) {
     if (d.m === 'BOLT') (u.loadNext = u.loadNext || []).push(d.j); // this die loads next turn
     state.shake = 6; SFX.slash();
   } else if (d.m === 'SHD' && d.t) { // 挑釁護: whoever threw it steps in front and takes the blows itself, behind this shield
-    const o = d.owner; state.party[o].shield += d.n; SFX.block();
+    const o = d.owner; state.party[o].shield += d.n; if (k !== o) state.party[o].taunt = true; SFX.block(); // the red mark shows it is standing in for someone
     if (k !== o) alive(state.foes).forEach(f => { if (!f.done && f.intent && blade(f.intent.m) && f.target === k) f.target = o; }); // on an ally: the blows aimed at that ally land on the thrower instead; on itself it is a plain shield
   } else if (d.m === 'SHD') { state.party[k].shield += d.n; SFX.block(); }
   else if (d.m === 'BLK') { state.party[k].block = true; SFX.block(); }
@@ -639,7 +639,7 @@ function poisonTick() { // at the end of every turn each layer of poison costs a
   if (state.party[0].hp <= 0) { state.phase = 'end'; state.endT = 0; SFX.lose(); return true; }
   return false;
 }
-function becameSolo() { if (solo()) { refreshBody(); } }
+function becameSolo() {} // the 孤魂 cap is taken up between fights, not in the middle of one: raising it mid-fight made a 骰魔 that had lost nothing count as hurt (趁虛 doubled on it)
 
 // ---- Spoils: take a beaten foe's shell, or keep it as a puppet -------------------------------
 // 魂格: the 骰魔's own die takes one, and each puppet or taken die one more.
@@ -723,9 +723,10 @@ function forecast(i) { // hit points party member i loses this turn, walking the
     if (blade(I.m) && f.target === i) { if (blk) blk = false; else land(I.n, I.m === 'STB' && soft); }
     if (I.m === 'AOE') land(I.n);
     if (I.m === 'PSN' && f.target === i) { psn += I.n; soft = true; } });
+  if (alive(state.foes).every(f => f.poison >= f.hp && !['HEAL', 'CURE', 'DRN'].includes(f.done ? '' : f.intent.m))) psn = 0; // every foe left dies of its poison first: the fight is won before ours bites
   return n + psn;
 }
-const expected = forecast; // the "-N" over a party member's head
+const expected = i => forecast(i) + (i === 0 ? tune.backlash * state.party.filter((u, j) => j > 0 && u.hp > 0 && forecast(j) >= u.hp).length : 0); // the "-N" over a party member's head; the 骰魔's counts the backlash of every puppet about to fall
 function lungeX(k) { // the foe whose action is playing steps toward its target
   const x = foeX(k); if (state.phase !== 'resolve' || state.queue[0] !== k) return x;
   const f = state.foes[k]; if (!blade(f.intent.m) && f.intent.m !== 'AOE' && f.intent.m !== 'PSN') return x;
