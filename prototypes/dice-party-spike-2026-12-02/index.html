@@ -82,12 +82,17 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => down.delete(e.code));
 const toView = e => { const b = canvas.getBoundingClientRect(); return [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; };
 addEventListener('pointerdown', e => { startAudio(); const v = toView(e); mouse = v; ptrQ.push(['down', v[0], v[1]]); });
-addEventListener('pointerup', e => { const v = toView(e); mouse = v; ptrQ.push(['up', v[0], v[1]]); lastTap = linesOn ? [-1, -1] : v; /* while lines are showing, any click (even on a unit) puts them away */ if (e.pointerType !== 'mouse') mouse = [-1, -1]; });
+addEventListener('pointerup', e => { const v = toView(e); mouse = v; ptrQ.push(['up', v[0], v[1]]); { const w = whoAt(v); lastTap = w && w !== whoAt(lastTap) ? v : [-1, -1]; } /* click someone: their lines; click them again, or anywhere else: lines away */ if (e.pointerType !== 'mouse') mouse = [-1, -1]; });
 addEventListener('pointercancel', e => { const v = toView(e); ptrQ.push(['up', -1, -1]); mouse = [-1, -1]; });
 addEventListener('blur', () => down.clear());
 let hot = []; // clickable regions from the last draw: {x,y,w,h,id}
 function hotAt(x, y) { for (let i = hot.length - 1; i >= 0; i--) { const r = hot[i]; if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.id; } return null; }
-let linesOn = false, mouse = [-1, -1], lastTap = [-1, -1]; // lastTap: where the last click or tap landed; aim lines follow it, never plain hovering
+let linesOn = false, mouse = [-1, -1], lastTap = [-1, -1];
+function whoAt(v) { // which standing unit a point is on ('f0', 'p1'...), or null
+  if (!state || !state.foes || !(v[1] > 90 && v[1] < 590)) return null;
+  const near = x => Math.abs(v[0] - x) < 62, k = state.foes.findIndex((f, k) => f.hp > 0 && near(foeX(k))), i = state.party.findIndex((u, i) => u.hp > 0 && near(partyX(i)));
+  return k >= 0 ? 'f' + k : i >= 0 ? 'p' + i : null;
+} // lastTap: where the last click or tap landed; aim lines follow it, never plain hovering
 addEventListener('pointermove', e => { mouse = toView(e); });
 
 // ---- Audio ------------------------------------------------------------------------------
