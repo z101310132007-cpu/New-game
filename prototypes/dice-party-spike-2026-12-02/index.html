@@ -690,9 +690,9 @@ function handleReward() {
 const FEET = 520, SC = 0.8, PARTY_X = [450, 290, 130], FOE_X = { 1: [930], 2: [840, 1060], 3: [770, 950, 1130] };
 const partyX = i => state.party.length > 3 ? 500 - i * 130 : PARTY_X[i]; // four abreast stand closer
 function foeX(k) { const n = state.foes.length; return FOE_X[n] ? FOE_X[n][k] : 690 + k * 490 / (n - 1); } // past three, a puppet went over
-function heartBar(x, y, w, h, hp, max) { // hit points as cells
+function heartBar(x, y, w, h, hp, max, lose = 0) { // hit points as cells; the last `lose` full ones blink: they go this turn
   ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4); const cw = w / max;
-  for (let i = 0; i < max; i++) { ctx.fillStyle = i < hp ? '#e8413a' : '#4a2a3a'; ctx.fillRect(Math.round(x + i * cw), y, Math.max(1, Math.round(cw) - 1), h); }
+  for (let i = 0; i < max; i++) { ctx.fillStyle = i >= hp ? '#4a2a3a' : i >= hp - lose ? (Math.floor(state.t * 3) % 2 ? '#fff4e8' : '#8a3a3a') : '#e8413a'; ctx.fillRect(Math.round(x + i * cw), y, Math.max(1, Math.round(cw) - 1), h); }
 }
 function faceTile(x, y, s, f, edge) { // one face: its color, its icon, its number in the corner
   ctx.fillStyle = edge || '#1a1026'; ctx.fillRect(x - 3, y - 3, s + 6, s + 6);
@@ -732,7 +732,7 @@ function forecast(i) { // hit points party member i loses this turn, walking the
   if (alive(state.foes).every(f => f.poison >= f.hp && !['HEAL', 'CURE', 'DRN'].includes(f.done ? '' : f.intent.m))) psn = 0; // every foe left dies of its poison first: the fight is won before ours bites
   return n + psn;
 }
-const expected = i => forecast(i) + (i === 0 ? tune.backlash * state.party.filter((u, j) => j > 0 && u.hp > 0 && forecast(j) >= u.hp).length : 0); // the "-N" over a party member's head; the 骰魔's counts the backlash of every puppet about to fall
+const expected = i => forecast(i) + (i === 0 ? tune.backlash * state.party.filter((u, j) => j > 0 && u.hp > 0 && forecast(j) >= u.hp).length : 0); // the cells that blink on a party member's bar; the 骰魔's counts the backlash of every puppet about to fall
 function lungeX(k) { // the foe whose action is playing steps toward its target
   const x = foeX(k); if (state.phase !== 'resolve' || state.queue[0] !== k) return x;
   const f = state.foes[k]; if (!blade(f.intent.m) && f.intent.m !== 'AOE' && f.intent.m !== 'PSN') return x;
@@ -787,11 +787,9 @@ function drawBattle() {
     if (u.body && !dead) { const my = 268 + Math.round(Math.sin(state.t * 3) * 5), bx = x - 64; ctx.fillStyle = '#1a1026'; ctx.fillRect(bx - 2, my - 2, 26, 26); ctx.fillStyle = '#8a4ad8'; ctx.fillRect(bx, my, 22, 22);
       ctx.fillStyle = '#c8a0ff'; ctx.fillRect(bx, my, 22, 3); ctx.fillStyle = '#fff'; ctx.fillRect(bx + 6, my + 8, 4, 5); ctx.fillRect(bx + 14, my + 8, 4, 5); }
     ctx.fillStyle = u.body ? 'rgba(60,30,90,0.9)' : 'rgba(26,16,38,0.85)'; ctx.fillRect(x - 62, 532, 124, 36);
-    text(F.name, x, 543, 13, dead ? '#6a5a8a' : u.body ? '#e0c8ff' : '#f4f1e8'); heartBar(x - 56, 554, 112, 8, u.hp, u.max); shieldBadge(x + 26, 500, u.shield); if (!dead && u.block) blockBadge(x - 64, 500); if (!dead) poisonBadge(x - 34, 500, u.poison); if (!dead && u.taunt) tauntMark(x + 70, 500, 22);
-    if (!dead && planning) { const pd = expected(i);
-      if (pd) { const lethal = pd >= u.hp, w = lethal ? 78 : 52, bx = x - w / 2; ctx.fillStyle = '#1a1026'; ctx.fillRect(bx - 2, 234, w + 4, 32); ctx.fillStyle = lethal ? '#a01a2a' : '#7a2a2a'; ctx.fillRect(bx, 236, w, 28);
-        if (lethal) { const sx = bx + 6, sy = 240; ctx.fillStyle = '#fff4e8'; ctx.fillRect(sx + 2, sy, 14, 12); ctx.fillRect(sx, sy + 3, 18, 7); ctx.fillRect(sx + 4, sy + 12, 10, 6); ctx.fillStyle = '#a01a2a'; ctx.fillRect(sx + 4, sy + 5, 4, 4); ctx.fillRect(sx + 10, sy + 5, 4, 4); ctx.fillRect(sx + 8, sy + 14, 2, 4); }
-        text('-' + pd, x + (lethal ? 14 : 0), 250, 18, '#fff4e8', 'center', true); } }
+    text(F.name, x, 543, 13, dead ? '#6a5a8a' : u.body ? '#e0c8ff' : '#f4f1e8'); const pd = !dead && planning ? expected(i) : 0; heartBar(x - 56, 553, 112, 10, u.hp, u.max, pd); // what the foes will take blinks on the bar itself, no number overhead
+    if (pd >= u.hp && !dead && planning) { const sx = x - 58, sy = 535; ctx.fillStyle = '#fff4e8'; ctx.fillRect(sx + 1, sy, 10, 8); ctx.fillRect(sx, sy + 2, 12, 5); ctx.fillRect(sx + 3, sy + 8, 6, 4); ctx.fillStyle = '#a01a2a'; ctx.fillRect(sx + 2, sy + 3, 3, 3); ctx.fillRect(sx + 7, sy + 3, 3, 3); } // a skull by the name: this one falls
+    shieldBadge(x + 26, 500, u.shield); if (!dead && u.block) blockBadge(x - 64, 500); if (!dead) poisonBadge(x - 34, 500, u.poison); if (!dead && u.taunt) tauntMark(x + 70, 500, 22);
     if (planning && !dead) hot.push({ x: x - 76, y: 200, w: 152, h: 380, id: 'ally' + i });
   });
   // floating numbers
