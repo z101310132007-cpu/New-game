@@ -12,6 +12,7 @@ window.CONFIG = {
   soul_slots:   { value: 4, min: 2, max: 6, step: 1 },  // 魂格: the body's own die, each puppet and each taken die take one
   solo_hp:      { value: 1, min: 0, max: 10, step: 1 }, // 孤魂 (no puppets): extra hit points for the 骰魔
   solo_rerolls: { value: 1, min: 0, max: 3, step: 1 },  // 孤魂: extra free rethrows each turn
+  rage_every:   { value: 3, min: 1, max: 6, step: 1 },  // 狂戰士: each this many hit points it is down, its 砍 and 橫掃 hit 1 harder
   backlash:     { value: 2, min: 0, max: 6, step: 1 },  // hit points the 骰魔 loses when a foe breaks one of its puppets
   foe_attack_only: { value: 3, min: 0, max: 3, step: 1 }, // 0 = foes guard allies, mend and flee; 1 = foes only ever strike; 2 = foes strike, or shield an ally about to strike (no mending, no fleeing)
   return_hp:    { value: 0.5, min: 0, max: 1, step: 0.1 }, // a foe that fled comes back with at least this share of its max hp
@@ -34,7 +35,7 @@ window.CONFIG = {
     sword:     { name: '劍士',   fig: 'hero',      color: '#efe6d0', hp: 6, faces: ['DMG2', 'DMG2', 'DMG3', 'SHD2', 'BLK', 'BLANK'] }, // BLK = 格擋: the first single blow on the one who threw it does nothing (self only)
     fist:      { name: '拳師',   fig: 'fist',      color: '#f0c860', hp: 6, faces: ['DMG2', 'DMG3', 'AOE1', 'AOE2', 'HEAL2', 'BLANK'] },
     grunt:     { name: '小卒',   fig: 'grunt',     color: '#a8c880', hp: 4, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'SHD2', 'BLANK'] },
-    berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
+    berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, rage: true, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
     shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
     trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'PSN1', 'DMG3', 'BLANK'] }, // PSN n = 毒: n more layers on one foe (not a blow: no parry, cover or shield stops it); each layer costs a hit point at the end of every turn, shields or not, until the fight ends
     villager:  { name: '村民',   fig: 'villager',  color: '#c8b888', hp: 4, tier: 1, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'DMG1', 'BLANK'] }, // one blank, not two: with only two dice a turn of nothing was the dull part of the first fight
