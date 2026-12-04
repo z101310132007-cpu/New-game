@@ -783,12 +783,13 @@ function drawBattle() {
   });
   // the party
   state.party.forEach((u, i) => {
-    const F = FORMS[u.kind], dead = u.hp <= 0, x = partyX(i);
+    const F = FORMS[u.kind], dead = u.hp <= 0, mine = planning && aim && aim.owner === i && !dead, x = partyX(i) + (mine ? 24 : 0); // whoever owns the picked die steps out of the line
     if (u.gone) { if (state.t - u.deadT < 0.6) { ctx.globalAlpha = 1 - (state.t - u.deadT) / 0.6; drawUnit({ ...u, hp: 1, pose: 'hurt', poseT: state.t }, x, false, i); ctx.globalAlpha = 1; } return; }
     drawUnit(u, x, false, i);
     if (u.body && !dead) { const my = 268 + Math.round(Math.sin(state.t * 3) * 5), bx = x - 64; ctx.fillStyle = '#1a1026'; ctx.fillRect(bx - 2, my - 2, 26, 26); ctx.fillStyle = '#8a4ad8'; ctx.fillRect(bx, my, 22, 22);
       ctx.fillStyle = '#c8a0ff'; ctx.fillRect(bx, my, 22, 3); ctx.fillStyle = '#fff'; ctx.fillRect(bx + 6, my + 8, 4, 5); ctx.fillRect(bx + 14, my + 8, 4, 5); }
-    ctx.fillStyle = u.body ? 'rgba(60,30,90,0.9)' : 'rgba(26,16,38,0.85)'; ctx.fillRect(x - 62, 532, 124, 36);
+    if (mine) { ctx.fillStyle = '#f0b541'; ctx.fillRect(x - 65, 529, 130, 42); }
+    ctx.fillStyle = u.body ? 'rgba(60,30,90,0.9)' : 'rgba(26,16,38,0.85)'; if (mine) ctx.fillStyle = u.body ? '#3c1e5a' : '#1a1026'; ctx.fillRect(x - 62, 532, 124, 36);
     text(F.name, x, 543, 13, dead ? '#6a5a8a' : u.body ? '#e0c8ff' : '#f4f1e8'); const pd = !dead && planning ? expected(i) : 0, [pb, pp] = pd ? forecastParts(i) : [0, 0]; heartBar(x - 56, 553, 112, 10, u.hp, u.max, [[pb, '#fff4e8'], [pd - pb - pp, '#c07aff'], [pp, '#7ae04a']]); // white: blows; purple: backlash of puppets about to fall; green: poison // what the foes will take blinks on the bar itself, no number overhead
     if (pd >= u.hp && !dead && planning) { const sx = x - 58, sy = 535; ctx.fillStyle = '#fff4e8'; ctx.fillRect(sx + 1, sy, 10, 8); ctx.fillRect(sx, sy + 2, 12, 5); ctx.fillRect(sx + 3, sy + 8, 6, 4); ctx.fillStyle = '#a01a2a'; ctx.fillRect(sx + 2, sy + 3, 3, 3); ctx.fillRect(sx + 7, sy + 3, 3, 3); } // a skull by the name: this one falls
     shieldBadge(x + 26, 500, u.shield); if (!dead && u.block) blockBadge(x - 64, 500); if (!dead) poisonBadge(x - 34, 500, u.poison); if (!dead && u.taunt) tauntMark(x + 70, 500, 22);
