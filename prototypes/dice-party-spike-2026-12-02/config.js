@@ -1,0 +1,50 @@
+// PROTOTYPE - NOT FOR PRODUCTION
+// Question: 先照 Slice & Dice 式的隊伍戰鬥做基準，加上「打倒後換殼或控制」，好不好玩？
+// Date: 2026-12-02
+// Every tuning value lives here, each with value, min, max and step. The game reads them live
+// through tune.<name> (index.html); the tweak panel, an add-on, writes them back here.
+window.CONFIG = {
+  seed: 1, // every gameplay random call reads rng(), seeded from this (or ?seed= in the address)
+  volume: { value: 0.5, min: 0, max: 1, step: 0.05 },
+
+  // --- Party ---
+  body_bonus:   { value: 3, min: 0, max: 10, step: 1 }, // the 骰魔 itself: hit points on top of its shell's
+  soul_slots:   { value: 4, min: 2, max: 6, step: 1 },  // 魂格: the body's own die, each puppet and each taken die take one
+  solo_hp:      { value: 1, min: 0, max: 10, step: 1 }, // 孤魂 (no puppets): extra hit points for the 骰魔
+  solo_rerolls: { value: 1, min: 0, max: 3, step: 1 },  // 孤魂: extra free rethrows each turn
+  backlash:     { value: 2, min: 0, max: 6, step: 1 },  // hit points the 骰魔 loses when a foe breaks one of its puppets
+  foe_attack_only: { value: 3, min: 0, max: 3, step: 1 }, // 0 = foes guard allies, mend and flee; 1 = foes only ever strike; 2 = foes strike, or shield an ally about to strike (no mending, no fleeing)
+  return_hp:    { value: 0.5, min: 0, max: 1, step: 0.1 }, // a foe that fled comes back with at least this share of its max hp
+  body_aim:     { value: 0.4, min: 0, max: 1, step: 0.05 }, // chance a foe's single-target blow picks the 骰魔 while puppets stand
+  rerolls:      { value: 2, min: 0, max: 4, step: 1 },  // free rethrows of the dice not locked, before any die is used
+  full_heal:    { value: 1, min: 0, max: 1, step: 1 },  // 1 = after each fight the standing are mended to full and a broken puppet comes back (heal_between / skip_heal unused); 0 = the old trickle
+  revive_hp:    { value: 0.5, min: 0.1, max: 1, step: 0.1 }, // with full_heal: the share of its max a broken puppet comes back with
+  heal_between: { value: 2, min: 0, max: 20, step: 1 }, // hit points every survivor gets back after a fight
+  skip_heal:    { value: 3, min: 0, max: 20, step: 1 }, // extra for taking no spoils
+
+  // --- Pace ---
+  step_time: { value: 0.8, min: 0.3, max: 2, step: 0.1 }, // seconds each foe's action plays for
+
+  // A shell is one die (six faces), some hit points and a body. The same die whoever rolls it:
+  // the 骰魔, a puppet it controls, or a foe. Faces: DMG n hits one on the other side, AOE n hits
+  // everyone on the other side, SHD n shields one on its own side this turn, HEAL n heals one on
+  // its own side, BLANK does nothing.
+  forms: {
+    sword:     { name: '劍士',   fig: 'hero',      color: '#efe6d0', hp: 6, faces: ['DMG2', 'DMG2', 'DMG3', 'SHD2', 'BLK', 'BLANK'] }, // BLK = 格擋: the first single blow on the one who threw it does nothing (self only)
+    fist:      { name: '拳師',   fig: 'fist',      color: '#f0c860', hp: 6, faces: ['DMG2', 'DMG3', 'AOE1', 'AOE2', 'HEAL2', 'BLANK'] },
+    grunt:     { name: '小卒',   fig: 'grunt',     color: '#a8c880', hp: 4, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'SHD2', 'BLANK'] },
+    berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
+    shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
+    trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'HEAL2', 'DMG3', 'BLANK'] },
+  },
+  // foe_attack_only 3 (套路): a foe does not throw its die; it walks the six faces in this order, turn after turn (indices into faces).
+  routine: { sword: [0, 4, 1, 3, 2], fist: [0, 2, 4, 1, 3], grunt: [0, 2, 3, 1, 2], berserker: [2, 1, 3, 0], shield: [1, 3, 4, 0, 3], trickster: [0, 2, 1, 4, 3] }, // a routine may repeat or leave out faces: one that guards never guards twice running
+  start_forms: ['sword', 'fist'], // the 骰魔's first shell, picked on the title screen
+  start_dice: ['grunt'],          // dice the 骰魔 starts with besides its shell's own (each takes a soul slot)
+  start_puppets: [],              // puppets it starts the run with: none, the 骰魔 begins alone
+  // The run: each fight is a list of shells. 'rival' is the starting shell the player did not pick.
+  foe_hp_bonus: [1, 2, 2, 3], // extra hit points for every foe, by fight
+  foe_hp_bonus_atk: [1, 2, 2, 3], // the same, when foe_attack_only is on (foes that never idle hit harder, so they get less)
+  foe_hp_bonus_routine: [1, 3, 3, 4], // the same, in routine mode (foes rest on their blank faces, so they get more)
+  fights: [['grunt', 'rival'], ['berserker', 'grunt'], ['shield', 'trickster', 'berserker'], ['berserker', 'berserker', 'trickster']],
+};

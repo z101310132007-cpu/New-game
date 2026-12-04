@@ -1,0 +1,947 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 先照 Slice & Dice 式的隊伍戰鬥做基準，加上「打倒後換殼或控制」，好不好玩？ -->
+<!-- Date: 2026-12-02 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>骰魔 隊伍 Spike</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #120c1c; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  canvas { display: block; margin: 0 auto; touch-action: none; -webkit-user-select: none; user-select: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script>
+'use strict';
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value });
+if (params.get('fh') !== null) CONFIG.full_heal.value = +params.get('fh');
+if (params.get('atk') !== null) CONFIG.foe_attack_only.value = +params.get('atk'); // ?atk=1 / ?atk=0 picks the rule set to compare
+const STEP = 1 / 60;
+const W = 1280, H = 720;
+const PIXEL = false;            // HD UI; the figures and backdrop are pixel art drawn unsmoothed
+const FONT = '"Microsoft JhengHei","PingFang TC","Noto Sans TC","WenQuanYi Zen Hei",sans-serif';
+const TITLE = '骰魔';
+const CONTROLS = ['點骰子再點目標，或直接拖過去 · 1–4 選骰子、A S D 打敵人、Q W E 給隊友 · L 鎖住 · R 重擲 · U 復原 · Enter 結束回合 · H 規則'];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
+let seed;
+function rng() {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = [];
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let VIEW = { s: 1, r: 1 };
+function fit() {
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = k, r = s * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * s) + 'px'; canvas.style.height = Math.round(H * s) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * s) / 2)) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = false;
+  VIEW = { s, r };
+}
+addEventListener('resize', fit); fit();
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center', bold = false) {
+  ctx.fillStyle = c; ctx.font = `${bold ? 'bold ' : ''}${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function textOut(s, x, y, size, c, align = 'center', o = '#1a1026') {
+  ctx.font = `bold ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(3, size / 6); ctx.strokeStyle = o; ctx.lineJoin = 'round';
+  ctx.strokeText(s, x, y); ctx.fillStyle = c; ctx.fillText(s, x, y);
+}
+function box(x, y, w, h, fill, edge = '#1a1026', lip = null) {
+  ctx.fillStyle = edge; ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+  ctx.fillStyle = fill; ctx.fillRect(x, y, w, h);
+  if (lip) { ctx.fillStyle = lip; ctx.fillRect(x, y, w, 3); }
+}
+
+// ---- Input ------------------------------------------------------------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code);
+const ptrQ = []; // pointer downs and ups, handled on the step: ['down'|'up', x, y]
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+const toView = e => { const b = canvas.getBoundingClientRect(); return [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; };
+addEventListener('pointerdown', e => { startAudio(); const v = toView(e); mouse = v; ptrQ.push(['down', v[0], v[1]]); });
+addEventListener('pointerup', e => { const v = toView(e); mouse = v; ptrQ.push(['up', v[0], v[1]]); if (e.pointerType !== 'mouse') { lastTap = v; mouse = [-1, -1]; } });
+addEventListener('pointercancel', e => { const v = toView(e); ptrQ.push(['up', -1, -1]); mouse = [-1, -1]; });
+addEventListener('blur', () => down.clear());
+let hot = []; // clickable regions from the last draw: {x,y,w,h,id}
+function hotAt(x, y) { for (let i = hot.length - 1; i >= 0; i--) { const r = hot[i]; if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.id; } return null; }
+let mouse = [-1, -1], lastTap = [-1, -1]; // lastTap: where a finger last lifted (a touch screen has no hover)
+addEventListener('pointermove', e => { mouse = toView(e); });
+
+// ---- Audio ------------------------------------------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, slide = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+function noise(dur, vol = 0.25, hp = 800) {
+  if (!audio || muted) return;
+  const ac = audio.ac, n = Math.floor(ac.sampleRate * dur), b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (((i * 2654435761) >>> 0) / 4294967296 * 2 - 1) * (1 - i / n);
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = b; f.type = 'highpass'; f.frequency.value = hp; g.gain.value = vol;
+  s.connect(f).connect(g).connect(audio.out); s.start();
+}
+const SFX = {
+  place() { tone(520, 0.06, 'square', 0.12); },
+  unplace() { tone(300, 0.06, 'square', 0.1); },
+  deny() { tone(140, 0.12, 'sawtooth', 0.15); },
+  go() { tone(330, 0.08, 'square', 0.15); setTimeout(() => tone(495, 0.12, 'square', 0.15), 0); },
+  slash() { noise(0.12, 0.25, 1500); tone(880, 0.1, 'sawtooth', 0.1, 0.4); },
+  block() { tone(1200, 0.15, 'triangle', 0.25, 0.7); noise(0.05, 0.2, 3000); },
+  crush() { noise(0.25, 0.35, 200); tone(110, 0.25, 'square', 0.3, 0.5); },
+  whiff() { noise(0.08, 0.12, 2500); },
+  reveal() { tone(660, 0.07, 'triangle', 0.15); },
+  lie() { tone(400, 0.1, 'square', 0.15); tone(300, 0.2, 'square', 0.12); },
+  win() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.18 + i * 0.05, 'square', 0.15)); },
+  lose() { tone(330, 0.5, 'sawtooth', 0.2, 0.3); },
+};
+
+// ===================== Pixel art: figures drawn from a skeleton ===========================
+const CW = 80, CHH = 80, PX = 4; // figure buffer (art px) and its scale on screen
+const rgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const cl = v => Math.max(0, Math.min(255, Math.round(v)));
+function pal(hex) { // hue-shifted ramp: light warms toward yellow, shade cools toward purple
+  const [r, g, b] = rgb(hex);
+  return { hi: [cl(r * 1.12 + 28), cl(g * 1.1 + 24), cl(b * 1.0 + 10)], base: [r, g, b],
+    sh: [cl(r * 0.66 + 10), cl(g * 0.58 + 4), cl(b * 0.72 + 30)] };
+}
+function dim(p, k = 0.78) { const f = c => [cl(c[0] * k), cl(c[1] * k), cl(c[2] * k + 8)]; return { hi: f(p.hi), base: f(p.base), sh: f(p.sh) }; }
+class Pix {
+  constructor() { this.a = new Array(CW * CHH).fill(null); }
+  set(x, y, c) { x |= 0; y |= 0; if (x >= 0 && y >= 0 && x < CW && y < CHH) this.a[y * CW + x] = c; }
+  get(x, y) { return (x >= 0 && y >= 0 && x < CW && y < CHH) ? this.a[y * CW + x] : null; }
+}
+function shadeOf(p, nx, ny) { const d = nx * 0.55 + ny * 0.83; return d > 0.32 ? p.sh : d < -0.5 ? p.hi : p.base; }
+function ell(P, cx, cy, rx, ry, p) {
+  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+    const dx = (x + 0.5 - cx) / rx, dy = (y + 0.5 - cy) / ry;
+    if (dx * dx + dy * dy <= 1) P.set(x, y, shadeOf(p, dx, dy));
+  }
+}
+function cap(P, a, b, r0, r1, p) { // tapered capsule a->b with radius r0->r1, lit by its normals
+  const minx = Math.floor(Math.min(a[0], b[0]) - Math.max(r0, r1) - 1), maxx = Math.ceil(Math.max(a[0], b[0]) + Math.max(r0, r1) + 1);
+  const miny = Math.floor(Math.min(a[1], b[1]) - Math.max(r0, r1) - 1), maxy = Math.ceil(Math.max(a[1], b[1]) + Math.max(r0, r1) + 1);
+  const vx = b[0] - a[0], vy = b[1] - a[1], L2 = vx * vx + vy * vy || 1;
+  for (let y = miny; y <= maxy; y++) for (let x = minx; x <= maxx; x++) {
+    const px = x + 0.5, py = y + 0.5;
+    const t = Math.max(0, Math.min(1, ((px - a[0]) * vx + (py - a[1]) * vy) / L2));
+    const cx = a[0] + vx * t, cy = a[1] + vy * t, r = r0 + (r1 - r0) * t;
+    const dx = px - cx, dy = py - cy;
+    if (dx * dx + dy * dy <= r * r) P.set(x, y, shadeOf(p, dx / r, dy / r));
+  }
+}
+function poly(P, pts, p, flat = false) {
+  const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+  const x0 = Math.floor(Math.min(...xs)), x1 = Math.ceil(Math.max(...xs)), y0 = Math.floor(Math.min(...ys)), y1 = Math.ceil(Math.max(...ys));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2 || 1, ry = (y1 - y0) / 2 || 1;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const px = x + 0.5, py = y + 0.5; let ins = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) ins = !ins;
+    }
+    if (ins) P.set(x, y, flat ? p.base : shadeOf(p, (px - cx) / rx, (py - cy) / ry));
+  }
+}
+function line(P, a, b, c) { const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])) || 1; for (let i = 0; i <= n; i++) P.set(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, c); }
+function bend(a, b, len, prefer) { // two-bone joint between a and b; prefer(x,y) scores the side
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, h = d < len ? Math.sqrt(len * len / 4 - d * d / 4) : 0;
+  const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, nx = -(b[1] - a[1]) / d, ny = (b[0] - a[0]) / d;
+  const c1 = [mx + nx * h, my + ny * h], c2 = [mx - nx * h, my - ny * h];
+  return prefer(c1) >= prefer(c2) ? c1 : c2;
+}
+function outline(P) { // colored outline: each edge pixel takes a dark, purple-shifted tone of its neighbour
+  const out = P.a.slice();
+  for (let y = 0; y < CHH; y++) for (let x = 0; x < CW; x++) {
+    if (P.get(x, y)) continue;
+    const n = P.get(x + 1, y) || P.get(x - 1, y) || P.get(x, y + 1) || P.get(x, y - 1);
+    if (n) out[y * CW + x] = [cl(n[0] * 0.3 + 26), cl(n[1] * 0.22 + 12), cl(n[2] * 0.32 + 42)];
+  }
+  P.a = out;
+}
+function toCanvas(P, flash = 0) {
+  const c = document.createElement('canvas'); c.width = CW; c.height = CHH;
+  const g = c.getContext('2d'), im = g.createImageData(CW, CHH);
+  P.a.forEach((v, i) => { if (!v) return; const k = flash; im.data[i * 4] = cl(v[0] + (255 - v[0]) * k); im.data[i * 4 + 1] = cl(v[1] + (255 - v[1]) * k); im.data[i * 4 + 2] = cl(v[2] + (255 - v[2]) * k); im.data[i * 4 + 3] = 255; });
+  g.putImageData(im, 0, 0); return c;
+}
+
+// Poses for a figure facing right, feet on y=74. hip, neck, head, back hand, front hand,
+// back foot, front foot, weapon angle (radians; 0 points forward).
+const POSES = {
+  idle:   { hip: [38, 50], neck: [39, 35], head: [40, 27], bh: [31, 49], fh: [48, 47], bf: [31, 74], ff: [46, 74], wa: 2.55 },
+  windup: { hip: [36, 51], neck: [34, 36], head: [34, 28], bh: [27, 46], fh: [29, 40], bf: [31, 74], ff: [47, 74], wa: -2.3 },
+  attack: { hip: [44, 52], neck: [50, 38], head: [53, 31], bh: [35, 46], fh: [64, 40], bf: [28, 74], ff: [58, 74], wa: -0.1 },
+  guard:  { hip: [36, 51], neck: [36, 37], head: [36, 29], bh: [42, 41], fh: [47, 37], bf: [29, 74], ff: [44, 74], wa: -1.45 },
+  brk:    { hip: [42, 56], neck: [52, 46], head: [56, 40], bh: [46, 54], fh: [59, 51], bf: [27, 74], ff: [56, 74], wa: 2.8 },
+  hurt:   { hip: [34, 51], neck: [28, 38], head: [25, 31], bh: [21, 46], fh: [36, 48], bf: [32, 74], ff: [42, 74], wa: 2.3 },
+  rest:   { hip: [38, 60], neck: [40, 46], head: [41, 38], bh: [33, 61], fh: [47, 60], bf: [31, 74], ff: [46, 74], wa: 1.45 },
+};
+const KINDS = {
+  hero: { name: '緋 · 劍士', skin: '#f2c0a0', hair: '#e8457a', top: '#3a3f6e', pants: '#59607a', boots: '#8a2f3c', accent: '#2fb5a8', metal: '#d8e2ee', torso: 5.2, limb: 2.3, head: 6.6, scale: 1 },
+  berserker: { name: '狂戰士', skin: '#c8643c', hair: '#3a2a26', top: '#5a3a2a', pants: '#6a4a36', boots: '#3a2a26', accent: '#c9b27a', metal: '#b8c0c8', torso: 7.6, limb: 3.3, head: 6.2, scale: 1.1 },
+  shield: { name: '盾兵', skin: '#e0b090', hair: '#7a8aa0', top: '#4a6a9a', pants: '#3a4660', boots: '#2a3248', accent: '#d84a3a', metal: '#9aa8bc', torso: 6.2, limb: 2.7, head: 6.2, scale: 1.04 },
+  trickster: { name: '騙子', skin: '#e8e0d0', hair: '#6a3f8a', top: '#57307a', pants: '#3a2450', boots: '#2a1a3a', accent: '#e8b43a', metal: '#c8d0dc', torso: 5.6, limb: 2.3, head: 6.4, scale: 1 },
+};
+KINDS.fist = { ...KINDS.hero, name: '緋 · 拳師', hair: '#3a78d8', top: '#8a2f3c', accent: '#f0c048', base: 'hero' };
+KINDS.grunt = { ...KINDS.berserker, name: '小卒', skin: '#9ac06a', top: '#4a5a3a', pants: '#3a4a36', scale: 0.86, base: 'berserker' };
+function buildFigure(kindId, poseName, bob) {
+  const K = KINDS[kindId], kind = K.base || kindId, P = new Pix(), S = K.scale;
+  const base = POSES[poseName];
+  const T = pt => [40 + (pt[0] - 40) * S, 74 + (pt[1] - 74) * S + (pt[1] < 70 ? bob : 0)];
+  const j = {}; for (const k in base) j[k] = k === 'wa' ? base[k] : T(base[k]);
+  const skin = pal(K.skin), hair = pal(K.hair), top = pal(K.top), pants = pal(K.pants), boots = pal(K.boots), acc = pal(K.accent), metal = pal(K.metal);
+  const sh = [j.neck[0] - 2.5 * S, j.neck[1] + 2.5], fsh = [j.neck[0] + 2 * S, j.neck[1] + 2.5];
+  const legL = 26 * S, armL = 15 * S;
+  const knee = (hip, foot) => bend(hip, foot, legL, q => q[0]);
+  const elbow = (s, h) => bend(s, h, armL, q => q[1] * 2 - q[0] * 0.3);
+  const drawLeg = (hip, foot, dark) => {
+    const k = knee(hip, foot), pp = dark ? dim(pants) : pants, bb = dark ? dim(boots) : boots;
+    cap(P, hip, k, K.limb * 1.25, K.limb * 1.05, pp); cap(P, k, foot, K.limb * 1.05, K.limb * 0.95, bb);
+    ell(P, foot[0] + 1.8, foot[1] - 1.2, K.limb * 1.5, K.limb * 0.85, bb);
+  };
+  const drawArm = (s, h, dark, sleeve) => {
+    const e = elbow(s, h), sk = dark ? dim(skin) : skin, sl = dark ? dim(sleeve) : sleeve;
+    cap(P, s, e, K.limb * 1.05, K.limb * 0.95, sl); cap(P, e, h, K.limb * 0.95, K.limb * 0.85, sk);
+    ell(P, h[0], h[1], K.limb * 1.05, K.limb * 1.05, kind === 'hero' ? (dark ? dim(top) : top) : sk);
+  };
+  const weaponDir = [Math.cos(j.wa), Math.sin(j.wa)];
+  // back limbs
+  drawLeg(j.hip, j.bf, true);
+  if (kind === 'trickster') { const d = [j.bh[0] + 6, j.bh[1] - 4]; cap(P, j.bh, d, 1.1, 0.6, dim(metal)); }
+  drawArm(sh, j.bh, true, kind === 'trickster' ? top : kind === 'hero' ? top : kind === 'shield' ? top : skin);
+  // cloak / scarf behind the body
+  if (kind === 'hero') { cap(P, [j.neck[0] - 1, j.neck[1] + 1], [j.neck[0] - 13, j.neck[1] + 9 - bob], 2.6, 1.2, acc); }
+  if (kind === 'trickster') poly(P, [[j.neck[0] - 5, j.neck[1]], [j.neck[0] + 5, j.neck[1]], [j.hip[0] + 10, j.hip[1] + 10], [j.hip[0] - 13, j.hip[1] + 12]], top);
+  // torso
+  cap(P, j.hip, j.neck, K.torso * 0.95, K.torso, top);
+  const belt = kind === 'berserker' ? acc : kind === 'hero' ? pal('#8a2f3c') : kind === 'shield' ? pal('#c9a24a') : acc;
+  cap(P, [j.hip[0] - K.torso + 1, j.hip[1] - 1], [j.hip[0] + K.torso - 1, j.hip[1] - 1], 1.1, 1.1, belt);
+  if (kind === 'berserker') { ell(P, j.neck[0] + 1, j.neck[1] + 6, K.torso * 0.75, 4, skin); cap(P, [j.neck[0] - 6, j.neck[1] + 2], [j.hip[0] + 6, j.hip[1] - 3], 1.2, 1.2, acc); }
+  if (kind === 'shield') { ell(P, sh[0] + 1, sh[1] - 1, 4, 3, metal); }
+  if (kind === 'hero') { cap(P, [j.neck[0] - 3, j.neck[1] + 1], [j.neck[0] + 4, j.neck[1] + 1], 2, 2, acc); ell(P, j.neck[0] + 2, j.neck[1] + 7, 2.2, 1.6, pal('#f0c048')); }
+  // head
+  const hx = j.head[0], hy = j.head[1], hr = K.head;
+  if (kind === 'hero') {
+    cap(P, [hx - 4, hy - 2], [hx - 10, hy + 9 + bob * 0.5], 3.4, 1.4, hair);       // ponytail
+    ell(P, hx, hy, hr, hr, skin);
+    ell(P, hx - 1, hy - 2.5, hr + 0.8, hr * 0.78, hair);                            // hair cap
+    cap(P, [hx + 1, hy - 5], [hx + 5.5, hy - 0.5], 2.2, 1, hair);                   // bangs
+    cap(P, [hx - 5, hy - 1], [hx - 5, hy + 5], 2, 1.2, hair);                        // side lock
+    P.set(hx + 3, hy, [40, 30, 70]); P.set(hx + 3, hy + 1, [40, 30, 70]); P.set(hx + 4, hy, [120, 200, 255]);
+    P.set(hx + 4, hy + 3, [200, 100, 110]);
+    ell(P, hx - 3, hy - 6, 1.4, 1.4, pal('#f0c048'));                               // hair pin
+  } else if (kind === 'berserker') {
+    ell(P, hx, hy, hr, hr, skin);
+    ell(P, hx - 0.5, hy - 2.5, hr + 0.6, hr * 0.7, metal);
+    cap(P, [hx - 4, hy - 5], [hx - 9, hy - 12], 1.8, 0.7, pal('#efe2c0'));
+    cap(P, [hx + 3, hy - 5], [hx + 7, hy - 12], 1.8, 0.7, pal('#efe2c0'));
+    P.set(hx + 3, hy + 1, [255, 70, 50]); P.set(hx + 4, hy + 1, [255, 160, 80]);
+    cap(P, [hx - 1, hy + 4], [hx + 5, hy + 4], 1.2, 1.2, hair);                     // beard line
+  } else if (kind === 'shield') {
+    ell(P, hx, hy, hr, hr, metal);
+    cap(P, [hx + 1, hy], [hx + 6, hy], 0.8, 0.8, { hi: [30, 26, 50], base: [30, 26, 50], sh: [30, 26, 50] }); // visor slit
+    cap(P, [hx - 2, hy - hr], [hx - 8, hy - hr - 3 + bob], 1.6, 1, acc);           // plume
+  } else {
+    ell(P, hx - 1, hy - 0.5, hr + 1.2, hr + 1, hair);                               // hood
+    ell(P, hx + 2, hy + 0.5, hr * 0.62, hr * 0.75, pal('#f4efe6'));                 // mask
+    P.set(hx + 2, hy, [40, 20, 60]); P.set(hx + 5, hy, [40, 20, 60]);
+    P.set(hx + 3, hy + 3, [200, 60, 90]); P.set(hx + 4, hy + 3, [200, 60, 90]);
+  }
+  // front limbs
+  drawLeg(j.hip, j.ff, false);
+  drawArm(fsh, j.fh, false, kind === 'berserker' ? skin : top);
+  // weapon
+  const W0 = j.fh;
+  if (kind === 'hero') {
+    let p0 = [W0[0] - weaponDir[0] * 3, W0[1] - weaponDir[1] * 3], a = j.wa;
+    cap(P, p0, [W0[0] + weaponDir[0] * 1, W0[1] + weaponDir[1] * 1], 1, 1, pal('#3a2a3a'));
+    ell(P, W0[0] + weaponDir[0] * 2, W0[1] + weaponDir[1] * 2, 1.6, 1.6, pal('#f0c048'));
+    let q = [W0[0] + weaponDir[0] * 3, W0[1] + weaponDir[1] * 3];
+    for (let i = 0; i < 9; i++) { a += 0.045; const n = [q[0] + Math.cos(a) * 3, q[1] + Math.sin(a) * 3]; cap(P, q, n, 1.5 - i * 0.08, 1.4 - i * 0.08, metal); q = n; }
+  } else if (kind === 'berserker') {
+    const end = [W0[0] + weaponDir[0] * 20, W0[1] + weaponDir[1] * 20], st = [W0[0] - weaponDir[0] * 5, W0[1] - weaponDir[1] * 5];
+    cap(P, st, end, 1.3, 1.3, pal('#7a4a2a'));
+    const nx = -weaponDir[1], ny = weaponDir[0], e2 = [W0[0] + weaponDir[0] * 14, W0[1] + weaponDir[1] * 14];
+    poly(P, [[e2[0], e2[1]], [end[0], end[1]], [end[0] + nx * 9 + weaponDir[0] * 2, end[1] + ny * 9 + weaponDir[1] * 2], [e2[0] + nx * 8 - weaponDir[0] * 2, e2[1] + ny * 8 - weaponDir[1] * 2]], metal);
+  } else if (kind === 'shield') {
+    const c = [j.fh[0] + 3, j.fh[1] + 2], hw = 6.5 * S, hh = 12 * S;
+    poly(P, [[c[0] - hw, c[1] - hh], [c[0] + hw, c[1] - hh], [c[0] + hw, c[1] + hh * 0.6], [c[0], c[1] + hh], [c[0] - hw, c[1] + hh * 0.6]], pal('#4a6a9a'));
+    poly(P, [[c[0] - hw + 2, c[1] - hh + 2], [c[0] + hw - 2, c[1] - hh + 2], [c[0] + hw - 2, c[1] + hh * 0.55], [c[0], c[1] + hh - 2.5], [c[0] - hw + 2, c[1] + hh * 0.55]], pal('#c9a24a'));
+    poly(P, [[c[0] - hw + 3.5, c[1] - hh + 3.5], [c[0] + hw - 3.5, c[1] - hh + 3.5], [c[0] + hw - 3.5, c[1] + hh * 0.5], [c[0], c[1] + hh - 4.5], [c[0] - hw + 3.5, c[1] + hh * 0.5]], pal('#4a6a9a'));
+    cap(P, [c[0], c[1] - 6], [c[0], c[1] + 5], 1.2, 1.2, acc); cap(P, [c[0] - 3, c[1] - 2], [c[0] + 3, c[1] - 2], 1.2, 1.2, acc);
+  } else {
+    const d = [W0[0] + weaponDir[0] * 8, W0[1] + weaponDir[1] * 8];
+    cap(P, W0, d, 1.2, 0.5, metal); ell(P, W0[0], W0[1], 1.4, 1.4, acc);
+  }
+  outline(P);
+  return P;
+}
+const figCache = new Map();
+function figure(kind, pose, bob, flash) {
+  const key = kind + pose + bob + (flash ? 'w' : '');
+  if (!figCache.has(key)) figCache.set(key, toCanvas(buildFigure(kind, pose, bob), flash ? 0.85 : 0));
+  return figCache.get(key);
+}
+function drawFigure(kind, pose, bob, x, feetY, flip, flash = false, rot = 0, alpha = 1) {
+  const c = figure(kind, pose, bob, flash);
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(x, feetY); if (rot) ctx.rotate(rot);
+  ctx.scale(flip ? -PX : PX, PX); ctx.drawImage(c, -40, -74); ctx.restore();
+}
+
+// ---- Icons (12x12 pixel maps) --------------------------------------------------------------
+const IPAL = { k: '#1a1026', w: '#f4f1e8', g: '#f0b541', b: '#3b6fc4', y: '#f0b541', r: '#e8413a', s: '#9aa8bc', p: '#c89ae8' };
+const ICON_MAPS = {
+  ATK: ['..........kk', '.........kwk', '........kwk.', '.......kwk..', '......kwk...', '..k..kwk....', '..kkkwk.....', '...kgk......', '..kgkkk.....', '.kgk..k.....', 'kgk.........', 'kk..........'],
+  HVY: ['.........kkk', '........kwwk', '.......kwwk.', '......kwwk..', '.....kwwk...', '.k..kwwk....', '.kkkwwk.....', '..kkwk......', '.krkkkk.....', 'krk...k.....', 'rk..........', 'k...........'],
+  DEF: ['..kkkkkkkk..', '.kwwwwwwwwk.', '.kwbbbbbbwk.', '.kwbbwwbbwk.', '.kwbbwwbbwk.', '.kwbwwwwbwk.', '.kwbbwwbbwk.', '..kwbwwbwk..', '..kwbbbbwk..', '...kwbbwk...', '....kwwk....', '.....kk.....'],
+  BRK: ['..kkkkkkkk..', '.kwwwwkwwwk.', '.kwyyyykywk.', '.kwyyykyywk.', '.kwyykyyywk.', '.kwyyykyywk.', '.kwyyyykywk.', '..kwyykywk..', '..kwyykywk..', '...kwkywk...', '....kwwk....', '.....kk.....'],
+  FLEE: ['............', '......kk....', '......kwk...', '.kkkkkkwwk..', '.kwwwwwwwwk.', '.kwwwwwwwwwk', '.kwwwwwwwwk.', '.kkkkkkwwk..', '......kwk...', '......kk....', '............', '............'],
+  REST: ['............', '.kkkkk......', '.kwwwk......', '...kwk......', '..kwk.kkkk..', '.kwwwkkwwk..', '.kkkkk.kwk..', '......kwk.kk', '......kwwkwk', '......kkk.kk', '..........kk', '............'],
+  Q: ['...kkkkk....', '..kwwwwwk...', '.kwwkkkwwk..', '.kwk...kwk..', '..k...kwwk..', '.....kwwk...', '....kwwk....', '....kwk.....', '.....k......', '....kkk.....', '....kwk.....', '....kkk.....'],
+};
+const ICONS = {};
+for (const k in ICON_MAPS) {
+  const c = document.createElement('canvas'); c.width = 12; c.height = 12; const g = c.getContext('2d');
+  ICON_MAPS[k].forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.') { g.fillStyle = IPAL[ch]; g.fillRect(x, y, 1, 1); } }));
+  ICONS[k] = c;
+}
+function icon(k, x, y, s) { ctx.drawImage(ICONS[k], x, y, 12 * s, 12 * s); }
+
+// ---- Backdrop (320x180 pixel art, drawn once) --------------------------------------------
+const BG = (() => {
+  const c = document.createElement('canvas'); c.width = 320; c.height = 180; const g = c.getContext('2d');
+  const r = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+  const sky = ['#1e1436', '#2b1a48', '#43215a', '#6a2a62', '#9a3a62', '#c95a5a', '#e8865a'];
+  sky.forEach((col, i) => { r(0, i * 13, 320, 13, col); if (sky[i + 1]) for (let yy = 0; yy < 4; yy++) for (let xx = 0; xx < 320; xx++) if ((yy === 0 && xx % 4 === 0) || (yy === 1 && xx % 2 === 0) || (yy === 2 && xx % 4 !== 2) || yy === 3 && xx % 8 !== 4) r(xx, i * 13 + 9 + yy, 1, 1, sky[i + 1]); });
+  [[18, 8], [52, 18], [96, 6], [140, 14], [205, 9], [244, 25], [300, 5], [36, 32], [270, 40], [176, 28], [120, 36]].forEach(([a, b], i) => r(a, b, 1, 1, i % 3 ? '#c8b8e8' : '#fff4d0'));
+  for (let yy = -11; yy <= 11; yy++) for (let xx = -11; xx <= 11; xx++) { const d = xx * xx + yy * yy; if (d <= 121) r(258 + xx, 40 + yy, 1, 1, d > 90 ? '#f0c878' : '#ffe6a8'); }
+  r(252, 35, 4, 2, '#f0c878'); r(262, 44, 3, 2, '#f0c878');
+  for (let x = 0; x < 320; x++) { const h1 = Math.round(84 + 10 * Math.sin(x / 21) + 6 * Math.sin(x / 8 + 1)); r(x, h1, 1, 180 - h1, '#4a2452'); }
+  // castle silhouette
+  [[40, 64, 10, 30], [52, 72, 24, 22], [78, 58, 9, 36], [206, 66, 8, 30], [216, 74, 30, 20], [248, 60, 10, 34]].forEach(([x, y, w, h]) => { r(x, y, w, h, '#2e1838'); for (let i = 0; i < w; i += 3) r(x + i, y - 2, 2, 2, '#2e1838'); });
+  [[82, 66], [82, 74], [252, 68], [228, 80], [60, 80]].forEach(([x, y]) => r(x, y, 1, 2, '#f0b541'));
+  for (let x = 0; x < 320; x++) { const h2 = Math.round(108 + 6 * Math.sin(x / 15 + 2) + 3 * Math.sin(x / 5)); r(x, h2, 1, 180 - h2, '#2a1832'); }
+  r(0, 140, 320, 40, '#3a2630');
+  for (let x = 0; x < 320; x += 6) { r(x, 140, 6, 3, '#5b7a3c'); r(x + 1, 143, 2, 1, '#5b7a3c'); r(x + 4, 142, 1, 2, '#3f5a2a'); }
+  for (let y = 148; y < 180; y += 5) for (let x = (y % 2) * 4; x < 320; x += 9) r(x, y, 3, 1, '#2a1a24');
+  return c;
+})();
+
+// ===================== The game ===========================================================
+// 骰魔: a die that wears whoever it beats. Each turn every foe shows one move (some face down);
+// the player rolls five dice of the form it wears and deals them out among the foes. After a
+// fight it may take a beaten foe's form: that foe's die, its 奧義 and its body.
+const EXTRA_ICONS = {
+  CHG: ['....kkkk....', '..kkyyyykk..', '.kyyk..kyyk.', '.kyk.kk.kyk.', 'kyk.kyyk.kyk', 'kyk.kyyk.kyk', 'kyk..kk.kyk.', '.kyk....kyk.', '.kyyk..kyyk.', '..kkyyyykk..', '....kkkk....', '............'],
+  EVD: ['............', '....kkk.....', '...kwwwk....', '..kwk.kwk...', 'kkkk...kwk..', 'kwwwwwwwwwk.', 'kkkk...kwk..', '..kwk.kwk...', '...kwwwk....', '....kkk.....', '............', '............'],
+  HEART: ['............', '.kk....kk...', 'krrk..krrk..', 'krrrkkrrrk..', 'krrrrrrrrk..', 'krrrrrrrrk..', '.krrrrrrk...', '..krrrrk....', '...krrk.....', '....kk......', '............', '............'],
+  PARRY: ['kk........kk', 'kwk......kwk', '.kwk....kwk.', '..kwk..kwk..', '...kwkkwk...', '....kwwk....', '....kwwk....', '...kwkkwk...', '..kwk..kwk..', '.kgk....kgk.', 'kgk......kgk', 'kk........kk'],
+  STUN: ['............', '..k.....k...', '.kyk...kyk..', '..k..k..k...', '.....kyk....', '......k.....', '..kkkkkkkk..', '.kwwwwwwwwk.', '.kwkwwwwkwk.', '.kwwwkkwwwk.', '..kkkkkkkk..', '............'],
+};
+for (const k in EXTRA_ICONS) {
+  const c = document.createElement('canvas'); c.width = 12; c.height = 12; const g = c.getContext('2d');
+  EXTRA_ICONS[k].forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.') { g.fillStyle = IPAL[ch]; g.fillRect(x, y, 1, 1); } }));
+  ICONS[k] = c;
+}
+// ---- Faces ----------------------------------------------------------------------------------
+// One die per shell, the same whoever rolls it. side: whom the face is aimed at.
+const FACE = {
+  DMG:   { name: '砍',   col: '#c2413a', ic: 'ATK',   side: 'foe' },
+  AOE:   { name: '橫掃', col: '#a8305e', ic: 'HVY',   side: 'all' },
+  SHD:   { name: '護',   col: '#3b6fc4', ic: 'DEF',   side: 'ally' },
+  HEAL:  { name: '療',   col: '#3f8a4a', ic: 'HEART', side: 'ally' },
+  BLK:   { name: '格擋', col: '#2f8f9a', ic: 'PARRY', side: 'ally' }, // no number: its thrower turns aside the first single blow aimed at itself, whatever its size (a blade cannot parry for someone else)
+  BLANK: { name: '空',   col: '#4a4a5a', ic: 'REST',  side: 'none' },
+  FLEE:  { name: '逃跑', col: '#9a7a2a', ic: 'FLEE',  side: 'none' }, // not on any die: what a foe left alone does instead of guarding or mending
+};
+const FORMS = CONFIG.forms;
+const parseFace = s => typeof s === 'string' ? { m: s.replace(/[0-9]+T?$/, ''), n: Number((s.match(/[0-9]+/) || [0])[0]), ...(/T$/.test(s) ? { t: true } : {}) } : s; // 'DMG3' → {m: 'DMG', n: 3}; 'SHD3T' → a shield that also taunts
+for (const k in FORMS) FORMS[k].faces = FORMS[k].faces.map(parseFace);
+const faceName = f => FACE[f.m].name + (f.n ? ' ' + f.n : '');
+const rollFace = kind => ({ ...FORMS[kind].faces[Math.floor(rng() * 6)] });
+let chosenForm = CONFIG.start_forms[0];
+let r2 = 7; function rng2() { r2 = (r2 * 16807) % 2147483647; return r2 / 2147483647; } // cosmetic only; gameplay keeps rng()
+const ease = x => 1 - (1 - x) * (1 - x);
+
+// ---- A run ------------------------------------------------------------------------------
+// The party: [0] is the 骰魔 in its shell (it falls, the run ends), the rest are puppets it controls.
+let scene, state;
+function unit(kind) { const F = FORMS[kind]; return { kind, hp: F.hp, max: F.hp, shield: 0, pose: 'idle', poseT: -9, flash: 0, die: null, deadT: null }; }
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  const body = unit(chosenForm); body.body = true; body.extra = [...CONFIG.start_dice];
+  state = {
+    t: 0, idx: 0, turn: 1, party: [body, ...CONFIG.start_puppets.map(unit)], foes: [], sel: null, rerolls: 0, undo: [], queue: [],
+    phase: 'plan', stats: { turns: 0, dealt: 0, taken: 0, blocked: 0, kills: 0, swaps: 0, controls: 0, takes: 0, lost: 0, fled: 0, backlash: 0 },
+    gained: '', help: false, fx: [], shake: 0, drag: null, label: null, pick: null, hint: '', denyT: 0, shells: [chosenForm], endT: 0,
+  };
+  refreshBody(); state.party[0].hp = state.party[0].max;
+  startFight();
+}
+const alive = a => a.filter(u => u.hp > 0);
+function startFight() {
+  const kinds = CONFIG.fights[state.idx].map(k => k === 'rival' ? CONFIG.start_forms.find(f => f !== chosenForm) : k); // 'rival' is the starting shell not picked
+  state.foes = kinds.map(kind => { const f = unit(kind); f.max = f.hp += (tune.foe_attack_only === 3 ? CONFIG.foe_hp_bonus_routine : tune.foe_attack_only ? CONFIG.foe_hp_bonus_atk : CONFIG.foe_hp_bonus)[state.idx] || 0; f.step = Math.floor(rng() * 6); return f; }); // step: where in its routine it starts (routine mode)
+  if (state.carry) { const f = unit(state.carry.kind); f.max = state.carry.max; f.hp = Math.max(state.carry.hp, Math.ceil(f.max * tune.return_hp)); state.foes.push(f); kinds.push(f.kind); state.carry = null; } // the one that ran last fight is back, rested up to at least return_hp of its max
+  state.turn = 1; state.fightKinds = [...kinds];
+  newTurn();
+  events.push({ type: 'fight', foes: kinds.join('+') });
+}
+function pickTarget() { // the 骰魔 draws a fixed share of the blows; the rest spread over the puppets, least-aimed-at first
+  const pups = state.party.map((u, i) => i).filter(i => i > 0 && state.party[i].hp > 0);
+  if (!pups.length || rng() < tune.body_aim) return 0;
+  const aimed = i => state.foes.filter(f => f.hp > 0 && f.intent && f.intent.m === 'DMG' && f.target === i).length;
+  const low = Math.min(...pups.map(aimed)), pick = pups.filter(i => aimed(i) === low);
+  return pick[Math.floor(rng() * pick.length)];
+}
+function newTurn() {
+  state.phase = 'plan'; state.sel = null; state.drag = null; state.undo = []; state.rerolls = state.rerollsStart = tune.rerolls + (solo() ? tune.solo_rerolls : 0); state.label = null;
+  state.party.forEach(u => { u.shield = 0; u.taunt = false; u.block = false; }); state.foes.forEach(f => { f.shield = 0; f.cover = -1; f.block = false; });
+  state.foes.forEach(f => { f.intent = null; f.target = null; });
+  alive(state.foes).forEach(f => { // each foe rolls its die and shows what it will do, and to whom
+    const mode = tune.foe_attack_only, idle = I => I.m === 'BLANK' || (mode === 1 && I.m === 'SHD') || (mode && I.m === 'HEAL'); // attack-only: a foe throws again until its die shows a blow
+    f.done = false; f.target = null; f.pose = 'idle'; f.next = null;
+    if (mode === 3) { // routine: people do not throw dice. A foe walks its six faces in a fixed order and does what each says; the one after is on show too
+      const R = (CONFIG.routine[f.kind] || [0, 1, 2, 3, 4, 5]).map(j => FORMS[f.kind].faces[j]).filter(F => F.m !== 'BLANK'); // a blank is a die's dud: a person never whiffs
+      const I = f.intent = { ...R[f.step % R.length] }; f.next = R[(f.step + 1) % R.length]; f.step++;
+      if (I.m === 'DMG') f.target = pickTarget();
+      if (I.m === 'HEAL') f.target = state.foes.indexOf(f); // it mends itself
+      if (I.m === 'BLANK') f.done = true; // a breather
+      if (I.m === 'BLK') { f.block = true; f.done = true; f.target = state.foes.indexOf(f); } // it parries for itself
+      return;
+    }
+    let I = f.intent = rollFace(f.kind); for (let n = 0; n < 40 && idle(I); n++) I = f.intent = rollFace(f.kind); // a foe never idles: a blank is thrown again
+    if (I.m === 'HEAL' && alive(state.foes).every(o => o.hp >= o.max)) { I = f.intent = rollFace(f.kind); for (let n = 0; n < 20 && I.m === 'BLANK'; n++) I = f.intent = rollFace(f.kind); } // nobody to heal: it picks again, once
+    if (I.m === 'DMG') f.target = pickTarget();
+    if (I.m === 'HEAL') { const own = alive(state.foes).sort((a, b) => a.hp / a.max - b.hp / b.max)[0]; f.target = state.foes.indexOf(own); }
+  });
+  if (tune.foe_attack_only === 2) alive(state.foes).forEach(f => { // guard-only: a shield is for an ally about to strike; with none, the foe strikes instead
+    if (f.intent.m !== 'SHD' || alive(state.foes).some(o => o !== f && (o.intent.m === 'DMG' || o.intent.m === 'AOE'))) return;
+    let I = f.intent; for (let n = 0; n < 60 && I.m !== 'DMG' && I.m !== 'AOE'; n++) I = rollFace(f.kind);
+    f.intent = I; if (I.m === 'DMG') f.target = pickTarget();
+  });
+  if (!tune.foe_attack_only && alive(state.foes).length === 1 && state.idx + 1 < CONFIG.fights.length) { const f = alive(state.foes)[0]; if (f.intent.m === 'SHD' || f.intent.m === 'HEAL') { f.intent = { m: 'FLEE', n: 0 }; f.target = null; f.done = true; } } // alone, it would rather run than guard or mend (in the last fight there is nowhere left to run)
+  alive(state.foes).forEach(f => { // once all have rolled: a shield goes to the ally about to strike hardest, else to itself
+    const I = f.intent; if (I.m !== 'SHD') return;
+    const hit = o => o.intent.m === 'DMG' ? o.intent.n : o.intent.m === 'AOE' ? o.intent.n + 0.5 : 0;
+    const best = (tune.foe_attack_only === 3 && !I.t) ? f : alive(state.foes).filter(o => o !== f && hit(o) > 0).sort((x, y) => hit(y) - hit(x) || x.shield - y.shield)[0] || f;
+    f.target = state.foes.indexOf(best); f.done = true; // a foe's shield is up at once
+    if (I.t && best !== f) { f.shield += I.n; best.cover = state.foes.indexOf(f); } // 挑釁護, same rule as ours: the thrower keeps the shield and takes the single blows aimed at the one it covers
+    else best.shield += I.n;
+  });
+  rollSlots();
+  state.rollT = state.t;
+}
+// The dice in play: each party member's own, plus the extra dice the 骰魔 took from beaten foes.
+function rollSlots() {
+  state.slots = [];
+  state.party.forEach((u, i) => { if (u.hp <= 0) return; [u.kind, ...(u.extra || [])].forEach(kind => state.slots.push({ ...rollFace(kind), kind, owner: i, used: false, locked: false })); });
+}
+function deny(h) { if (h) state.hint = h; state.denyT = 1.4; SFX.deny(); }
+function snapshot() {
+  return JSON.stringify({ p: state.party.map(u => [u.hp, u.shield, 0, u.deadT, !!u.taunt, !!u.block]), d: state.slots.map(d => d.used), f: state.foes.map(f => [f.hp, f.shield, f.deadT, f.target, !!f.block]), s: state.stats, r: state.rerolls });
+}
+function restore(js) {
+  const o = JSON.parse(js);
+  state.party.forEach((u, i) => { [u.hp, u.shield] = o.p[i]; u.deadT = o.p[i][3]; u.taunt = o.p[i][4]; u.block = o.p[i][5]; }); state.slots.forEach((d, i) => { d.used = o.d[i]; });
+  state.foes.forEach((f, i) => { [f.hp, f.shield, f.deadT, f.target, f.block] = o.f[i]; }); state.stats = o.s; state.rerolls = o.r;
+}
+function undo() { if (state.phase !== 'plan' || !state.undo.length) return deny('沒有可以復原的'); restore(state.undo.pop()); state.sel = null; SFX.unplace(); }
+function hurt(t, n) { const b = Math.min(t.shield, n); t.shield -= b; const d = Math.min(t.hp, n - b); t.hp -= d; t.flash = 0.18; return [d, b]; }
+function canTarget(d, side, k) {
+  const tg = (side === 'foe' ? state.foes : state.party)[k], s = FACE[d.m].side;
+  if (!tg || tg.hp <= 0) return false;
+  return s === 'foe' || s === 'all' ? side === 'foe' : s === 'ally' ? side === 'me' : false;
+}
+// Using a die acts at once: a foe killed now never gets to do what it showed.
+function useDie(i, side, k) {
+  const d = state.slots[i], u = d && state.party[d.owner];
+  if (state.phase !== 'plan' || !d || d.used || u.hp <= 0) return deny();
+  if (d.m === 'BLANK') return deny('空面不能用');
+  if (!canTarget(d, side, k)) return deny(FACE[d.m].side === 'ally' ? '這顆要給自己人（點隊友）' : '這顆要打敵人（點敵人）');
+  if (d.m === 'BLK' && k !== d.owner) return deny('格擋只能擋自己');
+  if (d.m === 'DMG' && side === 'foe') { const c = state.foes[state.foes[k].cover]; if (c && c.hp > 0) k = state.foes.indexOf(c); } // a covered foe: the blow lands on the one covering it
+  state.undo.push(snapshot()); d.used = true; state.sel = null; state.rerolls = 0; u.pose = 'attack'; u.poseT = state.t;
+  const X = side === 'foe' ? foeX : partyX;
+  if (d.m === 'DMG' || d.m === 'AOE') {
+    (d.m === 'AOE' ? state.foes.map((f, j) => j) : [k]).forEach(j => { const f = state.foes[j]; if (f.hp <= 0) return;
+      if (d.m === 'DMG' && f.block) { f.block = false; sparks(X(j), 400, '#9af0ff', 10); SFX.block(); return; } // parried: the first single blow does nothing (a sweep is not a single blow)
+      const [dd, b] = hurt(f, d.n); state.stats.dealt += dd;
+      if (dd) floatText('-' + dd, X(j), 300, '#ffe26a', 38);
+      sparks(X(j), 400, '#ffd27a', 8);
+      if (f.hp <= 0) { f.deadT = state.t; state.stats.kills++; } });
+    state.shake = 6; SFX.slash();
+  } else if (d.m === 'SHD' && d.t) { // 挑釁護: whoever threw it steps in front and takes the blows itself, behind this shield
+    const o = d.owner; state.party[o].shield += d.n; SFX.block();
+    if (k !== o) alive(state.foes).forEach(f => { if (!f.done && f.intent && f.intent.m === 'DMG' && f.target === k) f.target = o; }); // on an ally: the blows aimed at that ally land on the thrower instead; on itself it is a plain shield
+  } else if (d.m === 'SHD') { state.party[k].shield += d.n; SFX.block(); }
+  else if (d.m === 'BLK') { state.party[k].block = true; SFX.block(); }
+  else if (d.m === 'HEAL') { const t = state.party[k], h = Math.min(d.n, t.max - t.hp); t.hp += h; floatText('+' + h, partyX(k), 280, '#9af08a', 32); SFX.reveal(); }
+  events.push({ type: 'use', who: u.kind, face: d.m + d.n, side, k });
+  if (!alive(state.foes).length) { state.phase = 'end'; state.endT = 0; SFX.win(); }
+}
+function toggleLock(i) { const d = state.slots[i]; if (!d || d.used || state.phase !== 'plan') return; d.locked = !d.locked; SFX.place(); }
+function reroll() {
+  if (state.phase !== 'plan') return;
+  if (state.rerolls <= 0) return deny(state.slots.some(d => d.used) ? '用了骰子之後就不能重擲' : '重擲次數用完了');
+  const free = state.slots.filter(d => !d.used && !d.locked);
+  if (!free.length) return deny('骰子都鎖住了');
+  free.forEach(d => { Object.assign(d, { t: false }, rollFace(d.kind)); }); // t: a taunt mark must not outlive the face that carried it
+  state.rerolls--; state.sel = null; state.rollT = state.t; SFX.go();
+}
+function commit() {
+  if (state.phase !== 'plan') return;
+  const run = alive(state.foes).find(f => f.intent.m === 'FLEE');
+  if (run) { // it was not brought down this turn: it gets away, and can't be taken as spoils
+    const k = state.foes.indexOf(run), j = state.fightKinds.indexOf(run.kind); if (j >= 0) state.fightKinds.splice(j, 1);
+    state.carry = { kind: run.kind, hp: run.hp, max: run.max }; run.hp = 0; run.fled = true; run.deadT = state.t; state.stats.fled++; events.push({ type: 'fled', kind: run.kind });
+    state.sel = null; state.phase = 'end'; state.endT = 0; SFX.go(); return;
+  }
+  state.phase = 'resolve'; state.sel = null; state.st = 0; state.stepFx = {}; SFX.go();
+  state.queue = state.foes.map((f, k) => k).filter(k => state.foes[k].hp > 0 && !state.foes[k].done && state.foes[k].intent.m !== 'BLANK');
+  if (!state.queue.length) endTurn();
+}
+function floatText(s, x, y, c, size = 34) { state.fx.push({ kind: 'txt', s, x, y, c, size, t: 0, life: 1.2 }); }
+function sparks(x, y, c, n) { for (let i = 0; i < n; i++) { const a = rng2() * Math.PI * 2, v = 120 + rng2() * 320; state.fx.push({ kind: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120, c, t: 0, life: 0.45 + rng2() * 0.3 }); } }
+function strike(i, n) { // a foe's blow lands on party member i
+  const u = state.party[i], [d, b] = hurt(u, n); state.stats.taken += d; state.stats.blocked += b;
+  if (d) floatText('-' + d, partyX(i), 300, '#ff6a5a', 38);
+  if (d) { u.pose = 'hurt'; u.poseT = state.t; sparks(partyX(i), 400, '#ffd27a', 8); }
+  if (u.hp <= 0) { u.deadT = state.t; if (!u.body) { becameSolo(); backlash(); } }
+  state.shake = Math.max(state.shake, d >= 4 ? 12 : d ? 6 : 0);
+}
+function backlash() { // a puppet broken by the foes tears at the 骰魔 that held it; shields don't help
+  const b = state.party[0], d = Math.min(b.hp, tune.backlash); if (!d) return;
+  b.hp -= d; b.flash = 0.18; b.pose = 'hurt'; b.poseT = state.t; state.stats.taken += d; state.stats.backlash++;
+  floatText('-' + d, partyX(0), 340, '#ff9ae0', 30);
+  if (b.hp <= 0) { b.deadT = state.t; }
+}
+function stepUpdate(dt) {
+  const k = state.queue[0], f = state.foes[k], I = f.intent, T = tune.step_time, F = state.stepFx; state.st += dt;
+  if (!F.wind && state.st >= 0.2 * T) { F.wind = true; f.pose = I.m === 'HEAL' ? 'guard' : 'windup'; }
+  if (!F.hit && state.st >= 0.45 * T) {
+    F.hit = true; f.pose = I.m === 'HEAL' ? 'guard' : 'attack';
+    if (I.m === 'DMG') { const t = state.party[f.target]; if (t && t.hp > 0 && t.block) { t.block = false; sparks(partyX(f.target), 400, '#9af0ff', 10); SFX.block(); } else if (t && t.hp > 0) { strike(f.target, I.n); SFX.slash(); } else { SFX.whiff(); } } // its target fell or was devoured: the blow is lost
+    else if (I.m === 'AOE') { state.party.forEach((u, i) => { if (u.hp > 0) strike(i, I.n); }); SFX.crush(); }
+    else if (I.m === 'HEAL') { const t = state.foes[f.target]; if (t && t.hp > 0) { const h = Math.min(I.n, t.max - t.hp); t.hp += h; floatText('+' + h, foeX(f.target), 300, '#9af08a', 30); } SFX.reveal(); }
+    events.push({ type: 'foe', foe: f.kind, face: I.m + I.n, target: f.target });
+  }
+  if (state.st >= T) {
+    f.pose = 'idle'; state.queue.shift(); state.st = 0; state.stepFx = {};
+    if (state.party[0].hp <= 0) { state.phase = 'end'; state.endT = 0; SFX.lose(); return; }
+    if (!state.queue.length) endTurn();
+  }
+}
+function endTurn() { state.stats.turns++; state.turn++; newTurn(); }
+function becameSolo() { if (solo()) { refreshBody(); } }
+
+// ---- Spoils: take a beaten foe's shell, or keep it as a puppet -------------------------------
+// 魂格: the 骰魔's own die takes one, and each puppet or taken die one more.
+const soulUsed = () => state.party.length + state.party[0].extra.length;
+const soulFull = () => soulUsed() >= tune.soul_slots;
+const solo = () => !state.party.some((u, i) => i > 0 && u.hp > 0); // 孤魂: no puppets, so the 骰魔 is tougher and rerolls more
+function bodyMax() { const b = state.party[0]; return FORMS[b.kind].hp + tune.body_bonus + (solo() ? tune.solo_hp : 0); }
+function refreshBody() { const b = state.party[0]; b.max = bodyMax(); b.hp = Math.min(b.hp, b.max); } // 孤魂 raises the cap, it does not heal
+function swapShell(kind) {
+  const b = state.party[0], lost = b.max - b.hp;
+  b.kind = kind; b.max = bodyMax(); b.hp = Math.max(1, b.max - lost);
+  state.stats.swaps++; state.shells.push(kind); events.push({ type: 'swap', kind }); SFX.win();
+}
+function release(r) { if (!r) return; if (r[0] === 'p') state.party.splice(r[1], 1); else state.party[0].extra.splice(r[1], 1); }
+function takeDie(kind, r) { // the 骰魔 keeps its own die and carries this one as well
+  release(r); state.party[0].extra.push(kind); state.stats.takes++; refreshBody(); events.push({ type: 'take', kind }); SFX.win();
+}
+function control(kind, r) {
+  release(r); state.party.push(unit(kind)); state.stats.controls++; refreshBody(); events.push({ type: 'control', kind }); SFX.win();
+}
+function nextFight(extra) {
+  state.idx++; state.pick = null;
+  if (tune.full_heal) { // between fights the 骰魔 mends everyone: the standing to full, a broken puppet to revive_hp of its max
+    state.party.forEach(u => { u.down = u.hp <= 0; }); state.party.forEach(u => { if (u.down) u.hp = Math.ceil(u.max * tune.revive_hp); });
+    refreshBody(); state.party.forEach(u => { if (!u.down) u.hp = u.max; u.pose = 'idle'; u.deadT = 0; });
+  } else state.party.forEach(u => { u.hp = Math.min(u.max, u.hp + tune.heal_between + (extra || 0)); u.pose = 'idle'; });
+  startFight();
+}
+function handleReward() {
+  while (ptrQ.length) {
+    const [k, x, y] = ptrQ.shift(); if (k !== 'down') continue; const id = hotAt(x, y); if (!id) continue;
+    if (id.startsWith('swap')) { swapShell(id.slice(4)); return nextFight(); }
+    if (id.startsWith('take') || id.startsWith('ctrl')) { const pick = { mode: id.slice(0, 4), kind: id.slice(4) };
+      if (soulFull()) { state.pick = pick; SFX.place(); } else { (pick.mode === 'take' ? takeDie : control)(pick.kind); return nextFight(); } }
+    else if (id.startsWith('rel') && state.pick) { const r = id[3] === 'x' ? ['x', +id.slice(4)] : ['p', +id.slice(3)]; (state.pick.mode === 'take' ? takeDie : control)(state.pick.kind, r); return nextFight(); }
+    else if (id === 'skip') return nextFight(tune.skip_heal);
+  }
+  if (pressed('Enter')) nextFight(tune.skip_heal);
+}
+
+// ---- Drawing ------------------------------------------------------------------------------
+const FEET = 520, SC = 0.8, PARTY_X = [450, 290, 130], FOE_X = { 1: [930], 2: [840, 1060], 3: [770, 950, 1130] };
+const partyX = i => state.party.length > 3 ? 500 - i * 130 : PARTY_X[i]; // four abreast stand closer
+function foeX(k) { const n = state.foes.length; return FOE_X[n] ? FOE_X[n][k] : 690 + k * 490 / (n - 1); } // past three, a puppet went over
+function heartBar(x, y, w, h, hp, max) { // hit points as cells
+  ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4); const cw = w / max;
+  for (let i = 0; i < max; i++) { ctx.fillStyle = i < hp ? '#e8413a' : '#4a2a3a'; ctx.fillRect(Math.round(x + i * cw), y, Math.max(1, Math.round(cw) - 1), h); }
+}
+function faceTile(x, y, s, f, edge) { // one face: its color, its icon, its number in the corner
+  ctx.fillStyle = edge || '#1a1026'; ctx.fillRect(x - 3, y - 3, s + 6, s + 6);
+  ctx.fillStyle = FACE[f.m].col; ctx.fillRect(x, y, s, s); ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x, y, s, Math.max(2, s / 16));
+  if (f.n) { icon(FACE[f.m].ic, x + s * 0.06, y + s * 0.06, s * 0.6 / 12); textOut(String(f.n), x + s * 0.76, y + s * 0.72, Math.round(s * 0.5), '#fff4e8'); }
+  else icon(FACE[f.m].ic, x + s * 0.1, y + s * 0.1, s * 0.8 / 12);
+  if (f.t) tauntMark(x + s * 0.62, y + s * 0.06, s * 0.3); // a taunting shield wears the red mark
+}
+function dieBody(x, y, s, f, col) { // a rolled die: its owner's color, the face inset
+  ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 3, y - 3, s + 9, s + 9); ctx.fillStyle = col; ctx.fillRect(x, y, s + 3, s + 3);
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x + s - 2, y + 3, 5, s); ctx.fillRect(x + 3, y + s - 2, s, 5);
+  faceTile(x + 7, y + 7, s - 14, f);
+}
+function tauntMark(x, y, s) { ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 1, y - 1, s + 2, s + 2); ctx.fillStyle = '#e8413a'; ctx.fillRect(x, y, s, s); ctx.fillStyle = '#fff4e8'; ctx.fillRect(x + s * 0.4, y + s * 0.15, s * 0.2, s * 0.42); ctx.fillRect(x + s * 0.4, y + s * 0.68, s * 0.2, s * 0.18); } // 挑釁: a red tile with an exclamation mark
+function blockBadge(x, y) { ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, y - 2, 26, 26); ctx.fillStyle = '#2f8f9a'; ctx.fillRect(x, y, 22, 22); icon('PARRY', x + 2, y + 2, 1.5); }
+function shieldBadge(x, y, n) { if (!n) return; ctx.fillStyle = '#1a1026'; ctx.fillRect(x - 2, y - 2, 46, 26); ctx.fillStyle = '#2a4a8a'; ctx.fillRect(x, y, 42, 22); icon('DEF', x + 2, y + 2, 1.5); text(String(n), x + 32, y + 11, 15, '#e0f0ff', 'center', true); }
+function drawUnit(u, x, flip, i) {
+  const dead = u.hp <= 0, fall = dead ? Math.min(1, (state.t - (u.deadT == null ? state.t : u.deadT)) / 0.5) : 0;
+  const pose = dead ? 'hurt' : state.t - u.poseT < 0.35 ? u.pose : u.pose === 'windup' || u.pose === 'attack' || u.pose === 'guard' ? u.pose : 'idle';
+  ctx.fillStyle = 'rgba(20,10,20,0.45)'; ctx.fillRect(x - 52, FEET - 5, 104, 9);
+  ctx.save(); ctx.translate(x, FEET); ctx.scale(SC, SC);
+  drawFigure(FORMS[u.kind].fig, pose, pose === 'idle' && !dead ? (Math.floor(state.t * 2.2) + i) % 2 : 0, 0, 0, flip, u.flash > 0, fall * (flip ? 1.45 : -1.45), dead ? 0.4 : 1);
+  ctx.restore();
+}
+function incoming(i) { // what the foes showed against party member i, before shields
+  let n = 0, blk = state.party[i].block; state.foes.forEach(f => { if (f.hp <= 0 || f.done || !f.intent) return; if (f.intent.m === 'DMG' && f.target === i) { if (blk) blk = false; else n += f.intent.n; } // foes strike front to back: a parry takes the first of them
+    if (f.intent.m === 'AOE') n += f.intent.n; }); return n;
+}
+function lungeX(k) { // the foe whose action is playing steps toward its target
+  const x = foeX(k); if (state.phase !== 'resolve' || state.queue[0] !== k) return x;
+  const f = state.foes[k]; if (f.intent.m !== 'DMG' && f.intent.m !== 'AOE') return x;
+  const tx = f.intent.m === 'AOE' ? 620 : partyX(Math.max(0, f.target)) + 140, b = state.st / tune.step_time;
+  return x + (tx - x) * (b < 0.2 ? 0 : b < 0.45 ? ease((b - 0.2) / 0.25) : b < 0.7 ? 1 : b < 0.95 ? 1 - ease((b - 0.7) / 0.25) : 0);
+}
+function unitAt(x, y) {
+  for (let k = 0; k < state.foes.length; k++) if (state.foes[k].hp > 0 && Math.abs(x - foeX(k)) < 85 && y > 90 && y < 590) return ['foe', k];
+  for (let i = 0; i < state.party.length; i++) if (state.party[i].hp > 0 && Math.abs(x - partyX(i)) < 78 && y > 200 && y < 580) return ['me', i];
+  return null;
+}
+const DIE = 62, DIE_Y = 604;
+function slotX(i) { // dice in a row across the tray, in the order their owners stand (puppets left, the 骰魔 right)
+  const order = state.slots.map((d, j) => j).sort((p, q) => partyX(state.slots[p].owner) - partyX(state.slots[q].owner) || p - q), n = order.length, gap = Math.min(116, 500 / n);
+  return 300 - DIE / 2 + (order.indexOf(i) - (n - 1) / 2) * gap;
+}
+function dragMoved() { const d = state.drag; return d && Math.hypot(mouse[0] - d.x0, mouse[1] - d.y0) >= 10; }
+function drawBattle() {
+  const sx = state.shake ? (rng2() - 0.5) * state.shake : 0, sy = state.shake ? (rng2() - 0.5) * state.shake : 0;
+  const planning = state.phase === 'plan', since = state.t - (state.rollT == null ? -9 : state.rollT), dragging = dragMoved();
+  const selD = state.sel != null ? state.slots[state.sel] : null, aim = dragging ? state.slots[state.drag.i] : selD;
+  ctx.drawImage(BG, 0, 0, W, H); hot = [];
+  ctx.save(); ctx.translate(sx, sy);
+  // who each foe is aiming at
+  if (planning) state.foes.forEach((f, k) => { if (f.hp <= 0 || f.done) return; const I = f.intent, ts = I.m === 'DMG' ? [f.target] : I.m === 'AOE' ? state.party.map((u, i) => i).filter(i => state.party[i].hp > 0) : [];
+    const pk = mouse[0] >= 0 ? mouse : lastTap, over = x => pk[1] > 90 && pk[1] < 590 && Math.abs(pk[0] - sx - x) < 62; // the lines stay hidden until you point at the foe, or at the one it is aiming at
+    ts.filter(t => over(foeX(k)) || over(partyX(t))).forEach(t => { ctx.strokeStyle = FORMS[f.kind].color; ctx.globalAlpha = 0.7; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -state.t * 30;
+      ctx.beginPath(); ctx.moveTo(foeX(k) - 40, 182); ctx.quadraticCurveTo((foeX(k) + partyX(t)) / 2, 110, partyX(t) + 10, 236); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; }); });
+  // targets the picked die can reach
+  if (aim && planning) {
+    const s = FACE[aim.m].side;
+    if (s === 'foe' || s === 'all') state.foes.forEach((f, k) => { if (f.hp > 0) { ctx.fillStyle = 'rgba(240,181,65,0.22)'; ctx.fillRect(foeX(k) - 80, 230, 160, 300); } });
+    if (s === 'ally') state.party.forEach((u, i) => { if (u.hp > 0) { ctx.fillStyle = 'rgba(120,200,255,0.22)'; ctx.fillRect(partyX(i) - 74, 250, 148, 280); } });
+  }
+  // foes
+  state.foes.forEach((f, k) => {
+    const F = FORMS[f.kind], dead = f.hp <= 0, x = lungeX(k);
+    drawUnit(f, x, !(f.fled || (f.intent && f.intent.m === 'FLEE' && f.hp > 0)), k); // one about to run has its back to you
+    ctx.fillStyle = 'rgba(26,16,38,0.85)'; ctx.fillRect(foeX(k) - 66, 532, 132, 36);
+    text(F.name, foeX(k), 543, 13, dead ? '#6a5a8a' : '#f4f1e8'); heartBar(foeX(k) - 56, 554, 112, 8, f.hp, f.max); shieldBadge(foeX(k) + 30, 500, f.shield); if (!dead && f.block) blockBadge(foeX(k) - 64, 500); if (!dead && f.cover >= 0 && state.foes[f.cover].hp > 0) tauntMark(foeX(k) + 74, 500, 22);
+    if (dead || !f.intent) return;
+    const rolling = tune.foe_attack_only !== 3 && planning && since < 0.4 + k * 0.08 && state.turn >= 1 && since >= 0 && state.rerolls === state.rerollsStart;
+    dieBody(foeX(k) - 34, 112 + (rolling ? -Math.abs(Math.sin(since * 14 + k)) * 10 : 0), 62, rolling ? F.faces[Math.floor(since * 16 + k) % 6] : f.intent, F.color);
+    if (planning) hot.push({ x: foeX(k) - 85, y: 90, w: 170, h: 500, id: 'foe' + k });
+  });
+  // the party
+  state.party.forEach((u, i) => {
+    const F = FORMS[u.kind], dead = u.hp <= 0, x = partyX(i);
+    if (u.gone) { if (state.t - u.deadT < 0.6) { ctx.globalAlpha = 1 - (state.t - u.deadT) / 0.6; drawUnit({ ...u, hp: 1, pose: 'hurt', poseT: state.t }, x, false, i); ctx.globalAlpha = 1; } return; }
+    drawUnit(u, x, false, i);
+    if (u.body && !dead) { const my = 268 + Math.round(Math.sin(state.t * 3) * 5), bx = x - 64; ctx.fillStyle = '#1a1026'; ctx.fillRect(bx - 2, my - 2, 26, 26); ctx.fillStyle = '#8a4ad8'; ctx.fillRect(bx, my, 22, 22);
+      ctx.fillStyle = '#c8a0ff'; ctx.fillRect(bx, my, 22, 3); ctx.fillStyle = '#fff'; ctx.fillRect(bx + 6, my + 8, 4, 5); ctx.fillRect(bx + 14, my + 8, 4, 5); }
+    ctx.fillStyle = u.body ? 'rgba(60,30,90,0.9)' : 'rgba(26,16,38,0.85)'; ctx.fillRect(x - 62, 532, 124, 36);
+    text(F.name, x, 543, 13, dead ? '#6a5a8a' : u.body ? '#e0c8ff' : '#f4f1e8'); heartBar(x - 56, 554, 112, 8, u.hp, u.max); shieldBadge(x + 26, 500, u.shield); if (!dead && u.block) blockBadge(x - 64, 500); if (!dead && u.taunt) tauntMark(x + 70, 500, 22);
+    if (!dead && planning) { const inc = incoming(i), pd = Math.max(0, inc - u.shield);
+      if (inc && pd) { const lethal = pd >= u.hp, w = lethal ? 78 : 52, bx = x - w / 2; ctx.fillStyle = '#1a1026'; ctx.fillRect(bx - 2, 234, w + 4, 32); ctx.fillStyle = lethal ? '#a01a2a' : '#7a2a2a'; ctx.fillRect(bx, 236, w, 28);
+        if (lethal) { const sx = bx + 6, sy = 240; ctx.fillStyle = '#fff4e8'; ctx.fillRect(sx + 2, sy, 14, 12); ctx.fillRect(sx, sy + 3, 18, 7); ctx.fillRect(sx + 4, sy + 12, 10, 6); ctx.fillStyle = '#a01a2a'; ctx.fillRect(sx + 4, sy + 5, 4, 4); ctx.fillRect(sx + 10, sy + 5, 4, 4); ctx.fillRect(sx + 8, sy + 14, 2, 4); }
+        text('-' + pd, x + (lethal ? 14 : 0), 250, 18, '#fff4e8', 'center', true); } }
+    if (planning && !dead) hot.push({ x: x - 76, y: 200, w: 152, h: 380, id: 'ally' + i });
+  });
+  // floating numbers
+  for (const f of state.fx) {
+    const k = f.t / f.life;
+    if (f.kind === 'spark') { ctx.fillStyle = f.c; ctx.globalAlpha = 1 - k; ctx.fillRect(Math.round(f.x / 4) * 4, Math.round(f.y / 4) * 4, 8, 8); ctx.globalAlpha = 1; }
+    else { ctx.globalAlpha = Math.min(1, 2 - 2 * k); textOut(f.s, f.x, f.y - 50 * ease(Math.min(1, k * 1.6)), f.size, f.c); ctx.globalAlpha = 1; }
+  }
+  ctx.restore();
+  // top bar
+  ctx.fillStyle = 'rgba(26,16,38,0.85)'; ctx.fillRect(0, 0, W, 52);
+  textOut(TITLE, 24, 26, 28, '#f0b541', 'left');
+  text(`${state.idx + 1} / ${CONFIG.fights.length}`, 120, 26, 18, '#e8dcf8', 'left');
+  hot.push({ x: 1180, y: 10, w: 84, h: 32, id: 'help' }); box(1184, 12, 76, 28, '#3a2a56'); text('H 規則', 1222, 26, 14, '#e8dcf8');
+  // dice tray: each member's die under its feet
+  ctx.fillStyle = '#1a1026'; ctx.fillRect(40, 588, 520, 126); ctx.fillStyle = '#2e5a3a'; ctx.fillRect(43, 591, 514, 120);
+  state.slots.forEach((d, i) => {
+    const u = state.party[d.owner], x = slotX(i), on = state.sel === i, roll = planning && !d.used && !d.locked && since < 0.45;
+    if (state.drag && state.drag.i === i && dragging) return;
+    if (on) { ctx.fillStyle = '#fff4d0'; ctx.fillRect(x - 7, DIE_Y - 15, DIE + 17, DIE + 17); }
+    ctx.globalAlpha = d.used ? 0.3 : 1;
+    dieBody(x, DIE_Y - (on ? 8 : 0) - (roll ? Math.abs(Math.sin(since * 12 + i)) * 26 : 0), DIE, roll ? FORMS[d.kind].faces[Math.floor(since * 18 + i * 2) % 6] : d, FORMS[d.kind].color);
+    ctx.globalAlpha = 1;
+    if (u.body) { const mx = x + DIE / 2 - 6, my = DIE_Y - 16; ctx.fillStyle = '#1a1026'; ctx.fillRect(mx - 2, my - 2, 16, 16); ctx.fillStyle = '#8a4ad8'; ctx.fillRect(mx, my, 12, 12); ctx.fillStyle = '#fff'; ctx.fillRect(mx + 3, my + 4, 2, 3); ctx.fillRect(mx + 7, my + 4, 2, 3); } // the 骰魔's own dice carry its mark
+    if (!d.used && planning) {
+      hot.push({ x: x - 4, y: DIE_Y - 10, w: DIE + 10, h: DIE + 12, id: 'die' + i });
+      const lx = x - 2, ly = DIE_Y + DIE + 8; box(lx, ly, DIE + 6, 20, d.locked ? '#f0b541' : '#3a2a56', '#1a1026'); { const cx = lx + DIE / 2 + 3, c = d.locked ? '#1a1026' : '#e8dcf8'; ctx.fillStyle = c; ctx.fillRect(cx - 6, ly + 9, 12, 8); ctx.fillRect(cx - 4, ly + 3, 2, 6); ctx.fillRect(cx - 4, ly + 3, 8, 2); if (d.locked) ctx.fillRect(cx + 2, ly + 3, 2, 6); } // a padlock, open or shut
+      hot.push({ x: lx, y: ly - 2, w: DIE + 6, h: 24, id: 'lock' + i });
+    }
+  });
+  // buttons
+  const anyUsed = state.slots.some(d => d.used), canRe = planning && state.rerolls > 0 && !anyUsed;
+  ctx.globalAlpha = canRe ? 1 : 0.4; box(600, 600, 170, 52, '#7a4aa8', '#1a1026', 'rgba(255,255,255,0.3)'); textOut('重擲', 660, 626, 20, '#fff4e8'); for (let n = 0; n < state.rerollsStart; n++) { ctx.fillStyle = '#1a1026'; ctx.fillRect(698 + n * 20, 617, 16, 16); ctx.fillStyle = n < state.rerolls ? '#ffe26a' : '#4a3a66'; ctx.fillRect(700 + n * 20, 619, 12, 12); } ctx.globalAlpha = 1;
+  if (planning) hot.push({ x: 600, y: 600, w: 170, h: 52, id: 'reroll' });
+  ctx.globalAlpha = planning && state.undo.length ? 1 : 0.4; box(600, 662, 170, 40, '#4a4266', '#1a1026'); textOut('復原', 685, 682, 15, '#fff4e8'); ctx.globalAlpha = 1;
+  if (planning) hot.push({ x: 600, y: 662, w: 170, h: 40, id: 'undo' });
+  ctx.globalAlpha = planning ? 1 : 0.45; box(1060, 620, 196, 72, planning ? (Math.floor(state.t * 2) % 2 ? '#e8534a' : '#c2413a') : '#7a3a3a', '#1a1026', '#ff8a7a'); textOut('結束回合', 1158, 656, 24, '#fff4e8'); ctx.globalAlpha = 1;
+  if (planning) hot.push({ x: 1060, y: 620, w: 196, h: 72, id: 'go' });
+  if (planning) {
+    if (state.idx === 0 && state.turn === 1 && !anyUsed) textOut('點骰子再點目標（或拖過去）。先打死敵人，牠的招就不會出', 640, 76, 17, '#fff4d0');
+  }
+  if (state.denyT > 0 && state.hint) textOut(state.hint, 920, 576, 16, '#ff9a8a');
+  if (dragging) { const d = state.slots[state.drag.i]; ctx.globalAlpha = 0.9; dieBody(mouse[0] - 30, mouse[1] - 30, 60, d, FORMS[d.kind].color); ctx.globalAlpha = 1; }
+  if (state.help) drawHelp();
+  if (state.phase === 'reward') drawReward();
+}
+function drawHelp() {
+  ctx.fillStyle = 'rgba(10,6,16,0.82)'; ctx.fillRect(0, 0, W, H); box(170, 60, 940, 600, '#2a1e3e', '#f0b541');
+  textOut('規則', W / 2, 98, 30, '#f0b541');
+  const lines = [
+    ['你是骰魔，附身在一副殼裡，一開始只有自己。之後控制的傀儡每隻也有一顆骰子，每回合各擲一次。', '#f4ecd8'],
+    [`可以鎖住喜歡的骰子，其他的免費重擲 ${tune.rerolls} 次；用了任何一顆骰子之後就不能再重擲。`, '#f4ecd8'],
+    ['骰子用了立刻生效：砍＝打一個敵人，橫掃＝打全部敵人，護＝替一個隊友擋傷害，療＝回血，空＝沒用。', '#ffe26a'],
+    ['敵人頭上是牠這回合要做的事（敵人不會擲到空），虛線指向牠要打的人。先把牠打死，牠的招就不會出。', '#ff9a8a'],
+    ['按「結束回合」後，還活著的敵人依序出手。護盾只到這回合結束。', '#9ac8ff'],
+    [tune.full_heal ? '骰魔倒下就輸。每場打完全隊回滿血；這場倒下的傀儡，下一場帶著一半的血回來。敵人瞄準的人不在了，那一擊就撲空。' : '骰魔倒下就輸；傀儡倒下就沒了，牠的骰子也跟著沒了。敵人瞄準的人不在了，那一擊就撲空。', '#ff9a8a'],
+    [`傀儡被敵人打倒時，骰魔受到 ${tune.backlash} 點反噬（護盾擋不住）。敵人是人，不擲骰：每隻照自己的套路一招一招輪，護和療只給自己。帶紅色驚嘆號的護（盾兵）：護給了誰，砍他的刀改由盾兵帶著護盾來挨。格擋（劍士）：只能擋自己，挨的第一刀完全無效，不管幾點；敵人從最前面那隻開始出手。這兩種敵我都一樣，橫掃都不受影響。`, '#ff9ae0'],
+    [`打贏後選一個打倒的敵人：變成牠（骰子換成牠的）、控制（變成傀儡）、拿骰子（骰魔多擲一顆牠的骰子）。`, '#c8a0ff'],
+    [`骰魔有 ${tune.soul_slots} 格魂格：本體的骰子、每隻傀儡、每顆拿來的骰子各佔一格。沒帶傀儡時是「孤魂」：血量上限 +${tune.solo_hp}、多重擲 ${tune.solo_rerolls} 次。`, '#c8a0ff'],
+    ['操作：1–4 選骰子 · A S D 打敵人 · Q W E 給隊友 · L 鎖住 · R 重擲 · U 復原 · Enter 結束回合', '#a898c8'],
+  ];
+  lines.forEach(([s, c], i) => text(s, 214, 146 + i * 46, 16, c, 'left'));
+  text('按 H 或點一下關閉', W / 2, 636, 14, '#8a7aaa');
+}
+function drawReward() {
+  ctx.fillStyle = 'rgba(10,6,16,0.84)'; ctx.fillRect(0, 0, W, H);
+  textOut('打贏了！要拿誰？', W / 2, 74, 34, '#f0b541');
+  text(state.pick ? `魂格滿了：點下面一格放掉，換成${FORMS[state.pick.kind].name}${state.pick.mode === 'take' ? '的骰子' : '傀儡'}` : `變成牠：骰魔的骰子換成牠的 · 控制：牠變成傀儡 · 拿骰子：骰魔多擲一顆牠的骰子 · 傀儡和骰子各佔一格魂格`, W / 2, 112, 16, state.pick ? '#ff9a8a' : '#e8dcf8');
+  const kinds = [...new Set(state.fightKinds)], n = kinds.length;
+  kinds.forEach((kind, i) => {
+    const F = FORMS[kind], cx = W / 2 + (i - (n - 1) / 2) * Math.min(330, (W - 30) / n), x = cx - 150;
+    box(x, 136, 300, 370, '#2a1e3e', '#5a4a7a');
+    ctx.save(); ctx.translate(cx, 330); ctx.scale(0.62, 0.62); drawFigure(F.fig, 'idle', 0, 0, 0, false); ctx.restore();
+    textOut(F.name, cx, 352, 22, '#fff4d0'); text(`血 ${F.hp}（當骰魔時 ${F.hp + tune.body_bonus}${solo() ? '＋孤魂 ' + tune.solo_hp : ''}）`, cx, 380, 13, '#e8dcf8');
+    F.faces.forEach((f, j) => faceTile(x + 16 + j * 46, 398, 38, f));
+    const bt = (bx, label, sub, col, id, off) => { ctx.globalAlpha = off ? 0.4 : 1; box(bx, 448, 86, 50, col, '#1a1026', 'rgba(255,255,255,0.3)'); textOut(label, bx + 43, 466, 17, '#fff4e8'); text(sub, bx + 43, 487, 11, '#f0e8ff'); ctx.globalAlpha = 1; hot.push({ x: bx, y: 448, w: 86, h: 50, id }); };
+    bt(x + 12, '變成牠', '換掉你的骰子', '#6a3a8a', 'swap' + kind);
+    const on = m => state.pick && state.pick.kind === kind && state.pick.mode === m;
+    bt(x + 107, '控制', '變成傀儡', on('ctrl') ? '#f0b541' : '#3a6a7a', 'ctrl' + kind);
+    bt(x + 202, '拿骰子', '骰魔多帶一顆', on('take') ? '#f0b541' : '#7a5a2a', 'take' + kind);
+  });
+  // the 魂格: the body's own die, then puppets, then taken dice, then empty
+  const b = state.party[0], cells = [['body', 0], ...state.party.slice(1).map((u, i) => ['p', i + 1]), ...b.extra.map((k, j) => ['x', j])];
+  while (cells.length < tune.soul_slots) cells.push(['empty']);
+  text(`魂格 ${soulUsed()}/${tune.soul_slots}` + (solo() ? ' · 孤魂：沒有傀儡時血量上限 +' + tune.solo_hp + '、每回合多重擲 ' + tune.solo_rerolls + ' 次' : ''), W / 2, 530, 15, '#c8b8e8');
+  cells.forEach(([t, i], n) => { const x = W / 2 + (n - (cells.length - 1) / 2) * 176 - 82, pickable = state.pick && (t === 'p' || t === 'x');
+    box(x, 546, 164, 66, pickable ? '#7a2a3a' : t === 'empty' ? '#1e1630' : '#2a1e3e', pickable ? '#ff9a8a' : '#5a4a7a');
+    if (t === 'body') { text('骰魔 · ' + FORMS[b.kind].name, x + 82, 562, 14, '#e0c8ff', 'center', true); heartBar(x + 14, 580, 136, 8, b.hp, b.max); text('本體的骰子', x + 82, 600, 11, '#a898c8'); }
+    else if (t === 'p') { const u = state.party[i]; text('傀儡 · ' + FORMS[u.kind].name, x + 82, 562, 14, '#f4f1e8', 'center', true); heartBar(x + 14, 580, 136, 8, u.hp, u.max); }
+    else if (t === 'x') { faceTile(x + 10, 556, 28, FORMS[b.extra[i]].faces[0]); text(FORMS[b.extra[i]].name + '的骰子', x + 96, 570, 13, '#f4f1e8', 'center', true); }
+    else text('空', x + 82, 579, 14, '#5a4a7a');
+    if (pickable) { text('放掉', x + 82, 604, 12, '#ffd0d0'); hot.push({ x, y: 546, w: 164, h: 66, id: t === 'p' ? 'rel' + i : 'relx' + i }); } });
+  box(W / 2 - 150, 632, 300, 44, '#4a4266', '#1a1026'); textOut(tune.full_heal ? '都不要' : `都不要（全隊多回 ${tune.skip_heal} 血）`, W / 2, 654, 16, '#fff4e8'); hot.push({ x: W / 2 - 150, y: 632, w: 300, h: 44, id: 'skip' });
+}
+
+// ---- Input and scenes ---------------------------------------------------------------------
+function tryUse(i, hitU) { if (!hitU) return; const d = state.slots[i]; if (d.m === 'AOE' && hitU[0] === 'foe') return useDie(i, 'foe', hitU[1]); useDie(i, hitU[0], hitU[1]); }
+function handlePlay() {
+  if (state.phase === 'reward') return handleReward();
+  if (pressed('KeyH')) state.help = !state.help;
+  while (ptrQ.length) {
+    const [kind, x, y] = ptrQ.shift();
+    if (state.help) { if (kind === 'down') state.help = false; continue; }
+    const id = hotAt(x, y);
+    if (kind === 'down') {
+      state.drag = null;
+      if (id === 'help') state.help = true;
+      else if (state.phase === 'plan' && id) {
+        if (id.startsWith('die')) state.drag = { i: +id.slice(3), x0: x, y0: y };
+        else if (id.startsWith('lock')) toggleLock(+id.slice(4));
+        else if (id.startsWith('foe') && state.sel != null) useDie(state.sel, 'foe', +id.slice(3));
+        else if (id.startsWith('ally') && state.sel != null) useDie(state.sel, 'me', +id.slice(4));
+        else if (id === 'go') commit(); else if (id === 'reroll') reroll(); else if (id === 'undo') undo();
+      }
+    } else if (state.drag) {
+      const d = state.drag; state.drag = null; if (state.phase !== 'plan') continue;
+      if (Math.hypot(x - d.x0, y - d.y0) < 10) { state.sel = state.sel === d.i ? null : d.i; SFX.place(); } // a tap picks the die up
+      else tryUse(d.i, unitAt(x, y));                                                                      // a drag uses it on whoever it lands on
+    }
+  }
+  if (state.phase !== 'plan' || state.help) return;
+  state.slots.forEach((d, i) => { if (pressed('Digit' + (i + 1)) && !d.used) state.sel = state.sel === i ? null : i; });
+  if (state.sel != null) {
+    ['KeyA', 'KeyS', 'KeyD', 'KeyF'].forEach((c, k) => { if (pressed(c)) useDie(state.sel, 'foe', k); });
+    ['KeyQ', 'KeyW', 'KeyE'].forEach((c, k) => { if (pressed(c)) useDie(state.sel, 'me', k); });
+    if (pressed('KeyL')) toggleLock(state.sel);
+  }
+  if (pressed('KeyR')) reroll();
+  if (pressed('KeyU')) undo();
+  if (pressed('Enter') || pressed('Space')) commit();
+}
+function updateFx(dt) {
+  state.t += dt; state.shake = Math.max(0, state.shake - dt * 60);
+  [...state.party, ...state.foes].forEach(u => { u.flash = Math.max(0, u.flash - dt); });
+  if (state.denyT > 0) state.denyT -= dt;
+  for (const f of state.fx) { f.t += dt; if (f.kind === 'spark') { f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 900 * dt; } }
+  state.fx = state.fx.filter(f => f.t < f.life);
+}
+function tapped() { let t = false; while (ptrQ.length) if (ptrQ.shift()[0] === 'down') t = true; return t; }
+function endCard(title, col, hint) {
+  ctx.fillStyle = 'rgba(10,6,16,0.75)'; ctx.fillRect(0, 0, W, H); box(390, 150, 500, 400, '#2a1e3e', '#f0b541');
+  textOut(title, W / 2, 210, 60, col); text(state.gained, W / 2, 268, 20, '#f4ecd8');
+  const s = state.stats;
+  text(`${s.turns} 回合 · 造成 ${s.dealt} · 受到 ${s.taken} · 擋下 ${s.blocked}`, W / 2, 322, 19, '#e8dcf8');
+  text(`擊倒 ${s.kills} · 變成 ${s.swaps} · 控制 ${s.controls} · 拿骰子 ${s.takes} · 反噬 ${s.backlash}`, W / 2, 358, 19, '#c89ae8');
+  text('穿過的殼：' + state.shells.map(k => FORMS[k].name).join(' → '), W / 2, 396, 16, '#9ae0e0');
+  text('最後的隊伍：' + state.party.filter(u => u.hp > 0).map(u => FORMS[u.kind].name).join('、'), W / 2, 428, 16, '#9ae0e0');
+  text(hint, W / 2, 500, 19, '#fff4d0');
+}
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() { ctx.drawImage(BG, 0, 0, W, H); Object.keys(FORMS).forEach((k, i) => { const x = 130 + i * 205; drawFigure(FORMS[k].fig, 'idle', 0, x, 420, i > 1); textOut(FORMS[k].name, x, 460, 22, '#fff4d0');
+      FORMS[k].faces.forEach((f, j) => faceTile(x - 84 + j * 29, 484, 25, f)); }); },
+  },
+  title: {
+    update() {
+      while (ptrQ.length) { const [kind, x, y] = ptrQ.shift(); if (kind !== 'down') continue; const id = hotAt(x, y);
+        if (id && id.startsWith('form')) { chosenForm = id.slice(4); SFX.place(); } else if (id === 'start') { reset(); scene = 'play'; ptrQ.length = 0; return; } }
+      if (pressed('KeyC')) { const ids = CONFIG.start_forms; chosenForm = ids[(ids.indexOf(chosenForm) + 1) % ids.length]; }
+      if (pressed('Enter') || pressed('Space')) { reset(); scene = 'play'; }
+      state.t += STEP;
+    },
+    draw() {
+      ctx.drawImage(BG, 0, 0, W, H); ctx.fillStyle = 'rgba(20,10,30,0.55)'; ctx.fillRect(0, 0, W, H);
+      textOut(TITLE, W / 2, 116, 92, '#f0b541');
+      text('你是一顆會附身的骰子。打倒來討伐你的人，換進牠的身體，或把牠變成傀儡。', W / 2, 196, 20, '#f4ecd8');
+      text('基準版：戰鬥先照 Slice & Dice 式的隊伍規則，之後再一項一項改', W / 2, 226, 14, '#a898c8');
+      const b = Math.floor(state.t * 2.2) % 2, F = FORMS[chosenForm];
+      drawFigure(F.fig, 'idle', b, 420, 470, false); drawFigure('grunt', 'idle', (b + 1) % 2, 270, 470, false); drawFigure('shield', 'idle', b, 900, 470, true); drawFigure('berserker', 'idle', (b + 1) % 2, 1050, 470, true);
+      hot = []; text('骰魔的第一副殼（C 切換）', W / 2, 486, 14, '#c8b8e8');
+      CONFIG.start_forms.forEach((id, i) => { const x = W / 2 - CONFIG.start_forms.length * 100 + i * 200 + 8, on = id === chosenForm;
+        box(x, 500, 184, 36, on ? '#f0b541' : '#3a2a56', '#1a1026'); text(FORMS[id].name, x + 92, 518, 19, on ? '#1a1026' : '#e8dcf8', 'center', true); hot.push({ x, y: 500, w: 184, h: 36, id: 'form' + id }); });
+      F.faces.forEach((f, i) => faceTile(W / 2 - 129 + i * 44, 552, 36, f));
+      hot.push({ x: 400, y: 606, w: 480, h: 56, id: 'start' }); box(400, 606, 480, 56, Math.floor(state.t * 2) % 2 ? '#e8534a' : '#c2413a', '#1a1026', '#ff8a7a');
+      textOut(`開始：連戰 ${CONFIG.fights.length} 場（Enter）`, W / 2, 635, 24, '#fff4e8');
+      CONTROLS.forEach((c, i) => text(c, W / 2, 684 + i * 20, 13, '#a898c8'));
+      if (innerHeight > innerWidth) textOut('手機請橫放，畫面會比較大', W / 2, 260, 24, '#9ae0e0');
+    },
+  },
+  play: {
+    update(dt) {
+      if (pressed('KeyP') || pressed('Escape')) { if (state.help) state.help = false; else { scene = 'pause'; return; } }
+      updateFx(dt); handlePlay(); if (state.help) return;
+      if (state.phase === 'resolve') stepUpdate(dt);
+      else if (state.phase === 'end') {
+        state.endT += dt;
+        if (state.endT > 1.2) {
+          if (state.party[0].hp <= 0) { state.gained = `骰魔倒在第 ${state.idx + 1} 場`; scene = 'over'; }
+          else { const lost = state.party.filter(u => u.hp <= 0).length; state.stats.lost += lost; if (!tune.full_heal) state.party = state.party.filter(u => u.hp > 0); state.slots = []; refreshBody(); // without full_heal the fallen leave, their dice with them; with it they wait to be mended
+            if (state.idx + 1 < CONFIG.fights.length) { state.phase = 'reward'; state.pick = null; ptrQ.length = 0; }
+            else { state.gained = '所有來討伐的人都被你吞下了'; scene = 'results'; } }
+        }
+      }
+    },
+    draw() { drawBattle(); },
+  },
+  pause: { update() { if (pressed('KeyP') || pressed('Escape')) scene = 'play'; }, draw() { drawBattle(); ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, W, H); textOut('暫停', W / 2, H / 2, 56, '#fff'); } },
+  over: { update() { if (pressed('KeyR') || pressed('Enter') || tapped()) { reset(); scene = 'play'; } if (pressed('KeyT')) scene = 'title'; }, draw() { drawBattle(); endCard('敗北', '#ff7a6a', '點一下或按 R 重來 · T 回標題'); } },
+  results: { update() { if (pressed('Enter') || tapped()) { scene = 'title'; } }, draw() { drawBattle(); endCard('勝利', '#9af08a', '點一下或按 Enter 回標題'); } },
+};
+
+// ---- Loop -----------------------------------------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); if (muted) text('靜音', W - 40, 700, 14, '#8a7aaa'); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  click(x, y) { ptrQ.push(['down', x, y], ['up', x, y]); },
+  drag(x0, y0, x1, y1) { ptrQ.push(['down', x0, y0], ['up', x1, y1]); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+reset();
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>
