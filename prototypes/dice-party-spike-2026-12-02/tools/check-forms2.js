@@ -13,13 +13,13 @@ const run=()=>{commit();let n=0;while(n++<5000&&(state.phase==='resolve'))game.s
 setup();state.slots=[D('STB',2,'assassin',1),D('STB',2,'assassin',1),D('DMG',1,'sword',0),D('PSN',1,'trickster',0),D('STB',2,'assassin',1)];
 out.push('我方趁虛2 打滿血盾兵: '+(useDie(0,'foe',0),fs()));out.push('再一顆趁虛2 打已受傷的盾兵(應-4): '+(useDie(1,'foe',0),fs()));undo();undo();
 useDie(3,'foe',1);out.push('先毒刺客，再趁虛2(應-4): '+(useDie(4,'foe',1),fs()));
-setup();F[0].shield=3;F[0].hp-=1;state.slots=[D('STB',2,'assassin',1)];out.push('受傷的盾兵有護3，趁虛2(4點先扣護盾，應掉1): '+(useDie(0,'foe',0),fs()));
+setup();F[0].shield=3;F[0].hp-=1;state.slots=[D('STB',2,'assassin',1),D('STB',2,'assassin',1)];out.push('受傷的盾兵有護3，趁虛2(全被擋，應不掉血、護剩1): '+(useDie(1,'foe',0),fs()));undo();F[0].shield=1;out.push('受傷的盾兵有護1，趁虛2(穿過 1 點、加倍，應掉2): '+(useDie(0,'foe',0),fs()));
 setup();F[2].block=true;F[2].hp-=1;state.slots=[D('STB',2,'assassin',1)];out.push('敵方格擋擋趁虛: '+(useDie(0,'foe',2),fs()));
 setup();F[1].cover=0;F[1].hp-=2;state.slots=[D('STB',2,'assassin',1)];out.push('盾兵替受傷的刺客挨趁虛(盾兵滿血，應只-2): '+(useDie(0,'foe',1),fs()));
 setup();F[0].intent={m:'DMG',n:1};F[0].target=2;F[0].done=false;F[1].intent={m:'STB',n:2};F[1].target=2;F[1].done=false;state.slots=[D('SHD',1,'grunt',0),D('BLK',0,'sword',0)];
 out.push('敵：盾兵砍1→僧侶，刺客趁虛2→僧侶(滿血；前一刀先砍傷，應 1+4=5): '+st());useDie(0,'me',2);out.push('給僧侶護1(第一刀被擋掉、沒受傷，趁虛不加倍，應 2): '+st());
 run();out.push('結算: '+P.map(u=>FORMS[u.kind].name+' '+u.hp+'/'+u.max).join(' | '));
-setup();F[1].intent={m:'STB',n:2};F[1].target=0;F[1].done=false;P[0].hp-=1;state.slots=[D('BLK',0,'sword',0),D('CURE',2,'monk',2)];out.push('趁虛2→受傷的劍士(應4): '+st());useDie(1,'me',0);out.push('祈福2 補滿後(應2): '+st());useDie(0,'me',0);out.push('再格擋(應0): '+st());
+setup();F[1].intent={m:'STB',n:2};F[1].target=0;F[1].done=false;P[0].hp-=1;state.slots=[D('BLK',0,'sword',0),D('CURE',2,'monk',2)];out.push('趁虛2→受傷的劍士(應4): '+st());P[0].shield=1;out.push('劍士有護1(穿過1、加倍，應2): '+st());P[0].shield=0;useDie(1,'me',0);out.push('祈福2 補滿後(應2): '+st());useDie(0,'me',0);out.push('再格擋(應0): '+st());
 setup();P[1].poison=2;P[1].hp=3;state.slots=[D('CURE',2,'monk',2),D('HEAL',2,'monk',2)];useDie(1,'me',1);out.push('療2 給中毒的刺客(毒還在): '+st());useDie(0,'me',1);out.push('祈福2(毒清掉): '+st());undo();out.push('復原: '+st());
 setup();F[2].poison=3;F[2].hp=4;F[2].intent={m:'CURE',n:2};F[2].target=2;F[2].done=false;state.slots=[];run();out.push('敵方僧侶祈福自己(4+2、毒清掉、回合結束不再掉): '+fs());
 return out.join('\n');}),e);

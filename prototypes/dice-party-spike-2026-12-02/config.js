@@ -37,7 +37,7 @@ window.CONFIG = {
     berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
     shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
     trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'PSN1', 'DMG3', 'BLANK'] }, // PSN n = 毒: n more layers on one foe (not a blow: no parry, cover or shield stops it); each layer costs a hit point at the end of every turn, shields or not, until the fight ends
-    assassin:  { name: '刺客',   fig: 'assassin',  color: '#7a8a9a', hp: 5, faces: ['STB2', 'STB2', 'DMG2', 'DMG1', 'SHD1', 'BLANK'] }, // STB n = 趁虛: a blow doubled on someone below full hit points or poisoned
+    assassin:  { name: '刺客',   fig: 'assassin',  color: '#7a8a9a', hp: 5, faces: ['STB2', 'STB2', 'DMG2', 'DMG1', 'SHD1', 'BLANK'] }, // STB n = 趁虛: a blow; on someone below full hit points or poisoned, what gets past the shield is doubled
     cultist:   { name: '邪教徒', fig: 'cultist',   color: '#b85a6a', hp: 6, faces: ['DRN2', 'DRN3', 'DMG2', 'AOE1', 'SHD1', 'BLANK'] }, // DRN n = 汲取: a blow whose thrower mends by what it took
     crossbow:  { name: '弩手',   fig: 'crossbow',  color: '#b89a5a', hp: 4, faces: ['BOLT5', 'BOLT4', 'DMG1', 'DMG1', 'SHD1', 'BLANK'] }, // BOLT n = 重弩: a heavy blow, then that die loads for a turn
     monk:      { name: '僧侶',   fig: 'monk',      color: '#f0d8a0', hp: 6, faces: ['CURE2', 'HEAL3', 'HEAL2', 'DMG2', 'DMG1', 'BLANK'] }, // CURE n = 祈福: mends n and clears poison
