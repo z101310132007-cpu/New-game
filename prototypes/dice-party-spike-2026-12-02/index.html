@@ -413,7 +413,7 @@ const FORMS = CONFIG.forms;
 const parseFace = s => typeof s === 'string' ? { m: s.replace(/[0-9]+T?$/, ''), n: Number((s.match(/[0-9]+/) || [0])[0]), ...(/T$/.test(s) ? { t: true } : {}) } : s; // 'DMG3' → {m: 'DMG', n: 3}; 'SHD3T' → a shield that also taunts
 for (const k in FORMS) FORMS[k].faces = FORMS[k].faces.map(parseFace);
 const faceName = f => FACE[f.m].name + (f.n ? ' ' + f.n : '');
-const blade = m => m === 'DMG' || m === 'STB' || m === 'PSN' || m === 'DRN' || m === 'BOLT'; // every face aimed at one person works the same way: a shield soaks it, a parry stops it, a cover takes it // single blows: what a parry stops and a cover takes
+const blade = m => m === 'DMG' || m === 'STB' || m === 'DRN' || m === 'BOLT'; // every blow aimed at one person works the same way, near or far: a shield soaks it, a parry stops it, a cover takes it. Poison is not a blow. // single blows: what a parry stops and a cover takes
 const weak = u => u.hp < u.max || u.poison > 0; // 趁虛 lands double on these
 const rollFace = kind => ({ ...FORMS[kind].faces[Math.floor(rng() * 6)] });
 let chosenForm = CONFIG.start_forms[0];
@@ -463,7 +463,7 @@ function newTurn() {
       if (f.reload) { f.reload = false; f.intent = { m: 'LOAD', n: 0 }; f.next = R[f.step % R.length]; f.done = true; return; } // it shot last turn: this turn goes to loading
       const I = f.intent = { ...R[f.step % R.length] }; f.next = R[(f.step + 1) % R.length]; f.step++;
       if (I.m === 'BOLT') f.reload = true;
-      if (blade(I.m)) f.target = pickTarget();
+      if (blade(I.m) || I.m === 'PSN') f.target = pickTarget();
       if (I.m === 'HEAL' || I.m === 'CURE') f.target = state.foes.indexOf(f); // it mends itself
       if (I.m === 'BLANK') f.done = true; // a breather
       if (I.m === 'BLK') { f.block = true; f.done = true; f.target = state.foes.indexOf(f); } // it parries for itself
@@ -471,7 +471,7 @@ function newTurn() {
     }
     let I = f.intent = rollFace(f.kind); for (let n = 0; n < 40 && idle(I); n++) I = f.intent = rollFace(f.kind); // a foe never idles: a blank is thrown again
     if (I.m === 'HEAL' && alive(state.foes).every(o => o.hp >= o.max)) { I = f.intent = rollFace(f.kind); for (let n = 0; n < 20 && I.m === 'BLANK'; n++) I = f.intent = rollFace(f.kind); } // nobody to heal: it picks again, once
-    if (blade(I.m)) f.target = pickTarget();
+    if (blade(I.m) || I.m === 'PSN') f.target = pickTarget();
     if (I.m === 'HEAL' || I.m === 'CURE') { const own = alive(state.foes).sort((a, b) => a.hp / a.max - b.hp / b.max)[0]; f.target = state.foes.indexOf(own); }
   });
   if (tune.foe_attack_only === 2) alive(state.foes).forEach(f => { // guard-only: a shield is for an ally about to strike; with none, the foe strikes instead
@@ -527,7 +527,6 @@ function useDie(i, side, k) {
   if (blade(d.m) || d.m === 'AOE') {
     (d.m === 'AOE' ? state.foes.map((f, j) => j) : [k]).forEach(j => { const f = state.foes[j]; if (f.hp <= 0) return;
       if (blade(d.m) && f.block) { f.block = false; sparks(X(j), 400, '#9af0ff', 10); SFX.block(); return; } // parried: the first single blow does nothing (a sweep is not a single blow)
-      if (d.m === 'PSN') { const b = Math.min(f.shield, d.n); f.shield -= b; f.poison += d.n - b; f.flash = 0.18; sparks(X(j), 400, '#8ae04a', 8); return; } // aimed like a blow: a shield soaks it; what gets through costs no hit points now, it stays as layers of poison
       const [dd, b] = hurt(f, d.m === 'STB' && weak(f) ? d.n * 2 : d.n); state.stats.dealt += dd;
       if (d.m === 'DRN' && dd) { const h = Math.min(dd, u.max - u.hp); u.hp += h; if (h) floatText('+' + h, partyX(d.owner), 280, '#9af08a', 32); }
       if (dd) floatText('-' + dd, X(j), 300, '#ffe26a', 38);
@@ -540,6 +539,7 @@ function useDie(i, side, k) {
     if (k !== o) alive(state.foes).forEach(f => { if (!f.done && f.intent && blade(f.intent.m) && f.target === k) f.target = o; }); // on an ally: the blows aimed at that ally land on the thrower instead; on itself it is a plain shield
   } else if (d.m === 'SHD') { state.party[k].shield += d.n; SFX.block(); }
   else if (d.m === 'BLK') { state.party[k].block = true; SFX.block(); }
+  else if (d.m === 'PSN') { const f = state.foes[k]; f.poison += d.n; f.flash = 0.18; sparks(X(k), 400, '#8ae04a', 8); SFX.lie(); } // not a blow: no parry, no cover, no shield stops it
   else if (d.m === 'HEAL' || d.m === 'CURE') { const t = state.party[k], h = Math.min(d.n, t.max - t.hp); t.hp += h; if (d.m === 'CURE') t.poison = 0; if (h) floatText('+' + h, partyX(k), 280, '#9af08a', 32); SFX.reveal(); }
   events.push({ type: 'use', who: u.kind, face: d.m + d.n, side, k });
   if (!alive(state.foes).length) { state.phase = 'end'; state.endT = 0; SFX.win(); }
@@ -586,9 +586,9 @@ function stepUpdate(dt) {
   if (!F.wind && state.st >= 0.2 * T) { F.wind = true; f.pose = mend ? 'guard' : 'windup'; }
   if (!F.hit && state.st >= 0.45 * T) {
     F.hit = true; f.pose = mend ? 'guard' : 'attack';
-    if (blade(I.m)) { const t = state.party[f.target]; if (t && t.hp > 0 && t.block) { t.block = false; sparks(partyX(f.target), 400, '#9af0ff', 10); SFX.block(); } else if (t && t.hp > 0 && I.m === 'PSN') { const b = Math.min(t.shield, I.n); t.shield -= b; t.poison += I.n - b; state.stats.blocked += b; t.flash = 0.18; sparks(partyX(f.target), 400, '#8ae04a', 8); SFX.lie(); }
-      else if (t && t.hp > 0) { const dd = strike(f.target, I.m === 'STB' && weak(t) ? I.n * 2 : I.n); if (I.m === 'DRN' && dd) { const h = Math.min(dd, f.max - f.hp); f.hp += h; if (h) floatText('+' + h, foeX(k), 300, '#9af08a', 30); } SFX.slash(); } else { SFX.whiff(); } } // its target fell or was devoured: the blow is lost
+    if (blade(I.m)) { const t = state.party[f.target]; if (t && t.hp > 0 && t.block) { t.block = false; sparks(partyX(f.target), 400, '#9af0ff', 10); SFX.block(); } else if (t && t.hp > 0) { const dd = strike(f.target, I.m === 'STB' && weak(t) ? I.n * 2 : I.n); if (I.m === 'DRN' && dd) { const h = Math.min(dd, f.max - f.hp); f.hp += h; if (h) floatText('+' + h, foeX(k), 300, '#9af08a', 30); } SFX.slash(); } else { SFX.whiff(); } } // its target fell or was devoured: the blow is lost
     else if (I.m === 'AOE') { state.party.forEach((u, i) => { if (u.hp > 0) strike(i, I.n); }); SFX.crush(); }
+    else if (I.m === 'PSN') { const t = state.party[f.target]; if (t && t.hp > 0) { t.poison += I.n; t.flash = 0.18; sparks(partyX(f.target), 400, '#8ae04a', 8); SFX.lie(); } else SFX.whiff(); } // not a blow: a parry, a cover or a shield does not stop it
     else if (mend) { const t = state.foes[f.target]; if (t && t.hp > 0) { const h = Math.min(I.n, t.max - t.hp); t.hp += h; if (I.m === 'CURE') t.poison = 0; if (h) floatText('+' + h, foeX(f.target), 300, '#9af08a', 30); } SFX.reveal(); }
     events.push({ type: 'foe', foe: f.kind, face: I.m + I.n, target: f.target });
   }
@@ -688,8 +688,9 @@ function forecast(i) { // hit points party member i loses this turn, walking the
   const u = state.party[i]; let sh = u.shield, blk = u.block, soft = weak(u), n = 0, psn = u.poison;
   const land = k => { const b = Math.min(sh, k); sh -= b; n += k - b; if (k > b) soft = true; };
   state.foes.forEach(f => { if (f.hp <= 0 || f.done || !f.intent) return; const I = f.intent;
-    if (blade(I.m) && f.target === i) { if (blk) blk = false; else if (I.m === 'PSN') { const b = Math.min(sh, I.n); sh -= b; if (I.n > b) { psn += I.n - b; soft = true; } } else land(I.m === 'STB' && soft ? I.n * 2 : I.n); }
-    if (I.m === 'AOE') land(I.n); });
+    if (blade(I.m) && f.target === i) { if (blk) blk = false; else land(I.m === 'STB' && soft ? I.n * 2 : I.n); }
+    if (I.m === 'AOE') land(I.n);
+    if (I.m === 'PSN' && f.target === i) { psn += I.n; soft = true; } });
   return n + psn;
 }
 const expected = forecast; // the "-N" over a party member's head
@@ -806,10 +807,10 @@ function drawHelp() {
     ['敵人是人，不擲骰：照自己的套路一招一招輪，頭上是這回合的招；護和療只給自己。先打死牠，牠的招就不會出。', '#ff9a8a'],
     [`按「結束回合」後敵人從最前面那隻開始出手。骰魔倒下就輸；傀儡被敵人打倒，骰魔受 ${tune.backlash} 點反噬。`, '#ff9a8a'],
     [tune.full_heal ? '每場打完全隊回滿血，倒下的傀儡下一場帶一半的血回來。敵人瞄準的人不在了，那一擊就撲空。' : '傀儡倒下就沒了。敵人瞄準的人不在了，那一擊就撲空。', '#9ac8ff'],
-    ['打一個人的招（砍、趁虛、毒、汲取、重弩）都一樣：護盾擋得住、格擋擋得掉、盾兵會替人挨。以下特性擲到才有，敵我都一樣：', '#a898c8'],
+    ['打一個人的攻擊不分遠近（砍、趁虛、汲取、重弩）都一樣：護盾擋得住、格擋擋得掉、盾兵會替人挨。以下特性擲到才有，敵我都一樣：', '#a898c8'],
     ['　盾兵・紅色驚嘆號的護：護給了誰，砍他的刀改由盾兵帶著護盾來挨。', '#ff9ae0'],
     ['　劍士・格擋：只能擋自己，挨的第一刀完全無效，不管幾點。', '#ff9ae0'],
-    ['　騙子・毒：穿過護盾的部分不扣血，變成毒的層數；每回合結束每層掉 1 血，到這場打完。', '#ff9ae0'],
+    ['　騙子・毒：不是攻擊，護盾、格擋、盾兵都擋不了。中毒的人每回合結束每層掉 1 血，到這場打完。', '#ff9ae0'],
     ['　僧侶・祈福：回血，並清掉那個人身上的毒。　邪教徒・汲取：砍掉幾點血，自己回幾點。', '#ff9ae0'],
     ['　刺客・趁虛：砍到血不滿或身上有毒的人，傷害加倍。', '#ff9ae0'],
     ['　弩手・重弩：很痛的一擊，但那顆骰子下一回合要裝填、不能用（敵方弩手射完的下一回合也在裝填）。', '#ff9ae0'],
