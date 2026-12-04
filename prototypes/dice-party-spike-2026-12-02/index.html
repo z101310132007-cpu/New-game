@@ -82,12 +82,12 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => down.delete(e.code));
 const toView = e => { const b = canvas.getBoundingClientRect(); return [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; };
 addEventListener('pointerdown', e => { startAudio(); const v = toView(e); mouse = v; ptrQ.push(['down', v[0], v[1]]); });
-addEventListener('pointerup', e => { const v = toView(e); mouse = v; ptrQ.push(['up', v[0], v[1]]); lastTap = v; if (e.pointerType !== 'mouse') mouse = [-1, -1]; });
+addEventListener('pointerup', e => { const v = toView(e); mouse = v; ptrQ.push(['up', v[0], v[1]]); lastTap = linesOn ? [-1, -1] : v; /* while lines are showing, any click (even on a unit) puts them away */ if (e.pointerType !== 'mouse') mouse = [-1, -1]; });
 addEventListener('pointercancel', e => { const v = toView(e); ptrQ.push(['up', -1, -1]); mouse = [-1, -1]; });
 addEventListener('blur', () => down.clear());
 let hot = []; // clickable regions from the last draw: {x,y,w,h,id}
 function hotAt(x, y) { for (let i = hot.length - 1; i >= 0; i--) { const r = hot[i]; if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.id; } return null; }
-let mouse = [-1, -1], lastTap = [-1, -1]; // lastTap: where the last click or tap landed; aim lines follow it, never plain hovering
+let linesOn = false, mouse = [-1, -1], lastTap = [-1, -1]; // lastTap: where the last click or tap landed; aim lines follow it, never plain hovering
 addEventListener('pointermove', e => { mouse = toView(e); });
 
 // ---- Audio ------------------------------------------------------------------------------
@@ -752,9 +752,10 @@ function drawBattle() {
   ctx.drawImage(BG, 0, 0, W, H); hot = [];
   ctx.save(); ctx.translate(sx, sy);
   // who each foe is aiming at
+  linesOn = false; if (!planning) lastTap = [-1, -1]; // an old click must not bring lines back next turn
   if (planning) state.foes.forEach((f, k) => { if (f.hp <= 0 || f.done) return; const I = f.intent, ts = blade(I.m) || I.m === 'PSN' ? [f.target] : I.m === 'AOE' ? state.party.map((u, i) => i).filter(i => state.party[i].hp > 0) : [];
     const pk = lastTap, over = x => pk[1] > 90 && pk[1] < 590 && Math.abs(pk[0] - sx - x) < 62; // the lines stay hidden until you click the foe, or at the one it is aiming at
-    ts.filter(t => over(foeX(k)) || over(partyX(t))).forEach(t => { ctx.strokeStyle = FORMS[f.kind].color; ctx.globalAlpha = 0.7; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -state.t * 30;
+    ts.filter(t => over(foeX(k)) || over(partyX(t))).forEach(t => { linesOn = true; ctx.strokeStyle = FORMS[f.kind].color; ctx.globalAlpha = 0.7; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -state.t * 30;
       ctx.beginPath(); ctx.moveTo(foeX(k) - 40, 182); ctx.quadraticCurveTo((foeX(k) + partyX(t)) / 2, 110, partyX(t) + 10, 236); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; }); });
   // targets the picked die can reach
   if (aim && planning) {
