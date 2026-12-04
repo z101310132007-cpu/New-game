@@ -37,19 +37,29 @@ window.CONFIG = {
     berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
     shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
     trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'PSN1', 'DMG3', 'BLANK'] }, // PSN n = 毒: n more layers on one foe (not a blow: no parry, cover or shield stops it); each layer costs a hit point at the end of every turn, shields or not, until the fight ends
+    villager:  { name: '村民',   fig: 'villager',  color: '#c8b888', hp: 4, tier: 1, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'BLANK', 'BLANK'] },
+    thief:     { name: '小偷',   fig: 'thief',     color: '#a89878', hp: 3, tier: 1, faces: ['DMG2', 'DMG2', 'DMG1', 'SHD1', 'BLANK', 'BLANK'] },
+    knight:    { name: '騎士',   fig: 'knight',    color: '#f0e0b0', hp: 10, tier: 3, faces: ['DMG4', 'DMG3', 'AOE2', 'SHD3', 'BLK', 'BLANK'] }, // leads the hunt that comes once the 骰魔 has a name
     assassin:  { name: '刺客',   fig: 'assassin',  color: '#7a8a9a', hp: 5, faces: ['STB2', 'STB2', 'DMG2', 'DMG1', 'SHD1', 'BLANK'] }, // STB n = 趁虛: a blow; on someone below full hit points or poisoned, what gets past the shield is doubled
     cultist:   { name: '邪教徒', fig: 'cultist',   color: '#b85a6a', hp: 6, faces: ['DRN2', 'DRN3', 'DMG2', 'AOE1', 'SHD1', 'BLANK'] }, // DRN n = 汲取: a blow whose thrower mends by what it took
     crossbow:  { name: '弩手',   fig: 'crossbow',  color: '#b89a5a', hp: 4, faces: ['BOLT5', 'BOLT4', 'DMG1', 'DMG1', 'SHD1', 'BLANK'] }, // BOLT n = 重弩: a heavy blow, then that die loads for a turn
     monk:      { name: '僧侶',   fig: 'monk',      color: '#f0d8a0', hp: 6, faces: ['CURE2', 'HEAL3', 'HEAL2', 'DMG2', 'DMG1', 'BLANK'] }, // CURE n = 祈福: mends n and clears poison
   },
   // foe_attack_only 3 (套路): a foe does not throw its die; it walks the six faces in this order, turn after turn (indices into faces).
-  routine: { sword: [0, 4, 1, 3, 2], fist: [0, 2, 4, 1, 3], grunt: [0, 2, 3, 1, 2], berserker: [2, 1, 3, 0], shield: [1, 3, 4, 0, 3], trickster: [0, 2, 1, 4, 3], assassin: [3, 0, 4, 2, 1], monk: [3, 0, 4, 1, 3], cultist: [0, 2, 4, 1, 3], crossbow: [0, 2, 1, 4] }, // a routine may repeat or leave out faces: one that guards never guards twice running
-  start_forms: ['sword', 'fist'], // the 骰魔's first shell, picked on the title screen
+  routine: { sword: [0, 4, 1, 3, 2], fist: [0, 2, 4, 1, 3], grunt: [0, 2, 3, 1, 2], berserker: [2, 1, 3, 0], shield: [1, 3, 4, 0, 3], trickster: [0, 2, 1, 4, 3], assassin: [3, 0, 4, 2, 1], monk: [3, 0, 4, 1, 3], cultist: [0, 2, 4, 1, 3], crossbow: [0, 2, 1, 4], villager: [0, 2, 3, 1], thief: [0, 3, 1, 2], knight: [1, 4, 2, 3, 0] }, // a routine may repeat or leave out faces: one that guards never guards twice running
+  start_forms: ['villager', 'grunt', 'thief'], // the 骰魔's first shell, picked on the title screen: it starts at the bottom
   start_dice: ['grunt'],          // dice the 骰魔 starts with besides its shell's own (each takes a soul slot)
   start_puppets: [],              // puppets it starts the run with: none, the 骰魔 begins alone
   // The run: each fight is a list of shells. 'rival' is the starting shell the player did not pick.
   foe_hp_bonus: [1, 2, 2, 3], // extra hit points for every foe, by fight
   foe_hp_bonus_atk: [1, 2, 2, 3], // the same, when foe_attack_only is on (foes that never idle hit harder, so they get less)
-  foe_hp_bonus_routine: [1, 3, 3, 4], // the same, in routine mode (foes rest on their blank faces, so they get more)
-  fights: [['grunt', 'rival'], ['berserker|assassin|crossbow', 'grunt'], ['shield', 'trickster|monk|cultist', 'berserker|assassin|crossbow'], ['berserker', 'berserker|monk|cultist', 'trickster|assassin|crossbow']], // 'a|b' = one of the two, picked by the seed
+  foe_hp_bonus_routine: [0, 0, 0, 1], // the same, in routine mode (foes rest on their blank faces, so they get more)
+  // The run: one stage per fight. Each stage lists places; two are shown and the player picks where to hunt. People get tougher stage by stage
+  // (bottom rung, then trained fighters); the last stage has a single entry, the hunt that comes for the 骰魔 once it has a name. 'a|b' = one of them, by the seed.
+  routes: [
+    [{ name: '村莊', foes: ['villager', 'villager'] }, { name: '哨站', foes: ['grunt', 'grunt'] }, { name: '暗巷', foes: ['thief', 'villager'] }],
+    [{ name: '關卡', foes: ['grunt', 'sword'] }, { name: '獵場', foes: ['thief', 'crossbow'] }, { name: '賭場', foes: ['trickster', 'grunt'] }, { name: '道場', foes: ['fist', 'villager'] }],
+    [{ name: '兵營', foes: ['shield', 'crossbow', 'sword'] }, { name: '神殿', foes: ['monk', 'shield', 'sword'] }, { name: '黑市', foes: ['trickster', 'assassin', 'thief'] }, { name: '祭壇', foes: ['cultist', 'cultist', 'berserker'] }, { name: '競技場', foes: ['berserker', 'fist', 'sword'] }],
+    [{ name: '討伐隊', foes: ['knight', 'shield|crossbow', 'monk|sword'] }],
+  ],
 };

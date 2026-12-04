@@ -20,10 +20,11 @@ const bot=`(function(){const s=state;
  if(s.phase==='plan')commit();})()`;
 (async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1280,height:720}});
 const errs=[];p.on('pageerror',e=>errs.push(e.message));
-for(const [form,take] of (process.env.QUICK?[]:[['sword','solo'],['fist','solo'],['sword','party'],['fist','party'],['sword','mixed'],['fist','mixed']])){const res=[];
+for(const [form,take] of (process.env.QUICK?[]:[['villager','solo'],['grunt','solo'],['villager','party'],['grunt','party'],['villager','mixed'],['grunt','mixed']])){const res=[];
  for(const seed of [1,2,3,4,5,6,7,8]){await p.goto(G+'?manual=1'+(process.env.ATK?'&atk='+process.env.ATK:'')+'&seed='+seed);
   res.push(await p.evaluate(([bot,form,take])=>{chosenForm=form;window.STRAT=take;window.SAC=false;reset();scene='play';let n=0;
    while(!['over','results'].includes(scene)&&n<200000){
+    if(state.phase==='route') chooseRoute(Math.floor(rng()*state.routes.length));
     if(state.phase==='plan') eval(bot);
     if(state.phase==='reward'){const kinds=[...new Set(state.fightKinds)].sort((a,b)=>FORMS[b].hp-FORMS[a].hp),k=kinds[0];
       if(!soulFull()){ if(STRAT==='solo'||(STRAT==='mixed'&&state.party.length>=2)) takeDie(k); else control(k); nextFight(); }
@@ -32,7 +33,7 @@ for(const [form,take] of (process.env.QUICK?[]:[['sword','solo'],['fist','solo']
    return (scene==='results'?'W':'L'+(state.idx+1))+'/'+state.party[0].hp+'t'+state.stats.turns+'p'+state.party.length+'x'+state.party[0].extra.length+(state.stats.sacrifices?' 犧'+state.stats.sacrifices:'')+(state.stats.backlash?' 噬'+state.stats.backlash:'')+(state.stats.fled?' 逃'+state.stats.fled:'')+(state.stats.psn?' 毒'+state.stats.psn:'');},[bot,form,take]));}
  console.log(form+' '+take,res.join(' '));}
 await p.goto(G+'?manual=1&seed=5');await p.evaluate(()=>{game.step(30);});await p.screenshot({path:out+'/title.png'});
-await p.evaluate(()=>{chosenForm='sword';reset();scene='play';game.step(60);});await p.screenshot({path:out+'/solo-start.png'});
+await p.evaluate(()=>{chosenForm='villager';reset();chooseRoute(0);scene='play';game.step(60);});await p.screenshot({path:out+'/solo-start.png'});
 
 await p.evaluate(()=>{control('grunt');nextFight();control('berserker');state.idx=2;startFight();game.step(60);});await p.screenshot({path:out+'/party.png'});
 await p.evaluate(()=>{state.foes[0].hp=0;state.foes[1].hp=0;newTurn();game.step(60);});await p.screenshot({path:out+'/last-foe.png'});

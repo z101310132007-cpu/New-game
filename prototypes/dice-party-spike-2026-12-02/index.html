@@ -225,6 +225,9 @@ KINDS.assassin = { ...KINDS.trickster, name: '刺客', skin: '#d8c8b8', hair: '#
 KINDS.monk = { ...KINDS.trickster, name: '僧侶', skin: '#f0d0a8', hair: '#e8a03a', top: '#f0e6c8', pants: '#c88a3a', boots: '#7a4a2a', accent: '#e8b43a', metal: '#b88a4a', base: 'trickster', weapon: 'staff' };
 KINDS.cultist = { ...KINDS.trickster, name: '邪教徒', skin: '#c8b8c8', hair: '#6a1a2a', top: '#7a1e30', pants: '#3a1420', boots: '#241018', accent: '#e8d8a0', base: 'trickster' };
 KINDS.crossbow = { ...KINDS.hero, name: '弩手', hair: '#5a8a3a', top: '#6a4a2a', pants: '#4a5a3a', boots: '#3a2a1a', accent: '#c8a03a', base: 'hero', weapon: 'xbow' };
+KINDS.villager = { ...KINDS.hero, name: '村民', hair: '#8a5a2a', top: '#8a7a4a', pants: '#5a4a3a', boots: '#3a2a1a', accent: '#b8a878', metal: '#b8b0a0', base: 'hero', weapon: 'staff' };
+KINDS.thief = { ...KINDS.trickster, name: '小偷', skin: '#e0c0a0', hair: '#6a5a3a', top: '#7a6a4a', pants: '#4a4030', boots: '#2a241a', accent: '#a8a8a8', base: 'trickster' };
+KINDS.knight = { ...KINDS.shield, name: '騎士', hair: '#e8d8a0', top: '#e8e0c8', pants: '#8a8a9a', boots: '#5a5a6a', accent: '#e8b43a', metal: '#f0e8d0', scale: 1.14, base: 'shield' };
 KINDS.grunt = { ...KINDS.berserker, name: '小卒', skin: '#9ac06a', top: '#4a5a3a', pants: '#3a4a36', scale: 0.86, base: 'berserker' };
 function buildFigure(kindId, poseName, bob) {
   const K = KINDS[kindId], kind = K.base || kindId, P = new Pix(), S = K.scale;
@@ -416,6 +419,7 @@ const faceName = f => FACE[f.m].name + (f.n ? ' ' + f.n : '');
 const blade = m => m === 'DMG' || m === 'STB' || m === 'DRN' || m === 'BOLT'; // every blow aimed at one person works the same way, near or far: a shield soaks it, a parry stops it, a cover takes it. Poison is not a blow. // single blows: what a parry stops and a cover takes
 const weak = u => u.hp < u.max || u.poison > 0; // 趁虛 lands double on these
 const rollFace = kind => ({ ...FORMS[kind].faces[Math.floor(rng() * 6)] });
+CONFIG.fights = CONFIG.routes; // one stage per fight: the places on offer, two of them shown, the player picks
 let chosenForm = CONFIG.start_forms[0];
 let r2 = 7; function rng2() { r2 = (r2 * 16807) % 2147483647; return r2 / 2147483647; } // cosmetic only; gameplay keeps rng()
 const ease = x => 1 - (1 - x) * (1 - x);
@@ -432,12 +436,40 @@ function reset() {
     phase: 'plan', stats: { turns: 0, dealt: 0, taken: 0, blocked: 0, kills: 0, swaps: 0, controls: 0, takes: 0, lost: 0, fled: 0, backlash: 0 },
     gained: '', help: false, fx: [], shake: 0, drag: null, label: null, pick: null, hint: '', denyT: 0, shells: [chosenForm], endT: 0,
   };
-  refreshBody(); state.party[0].hp = state.party[0].max;
-  startFight();
+  refreshBody(); state.party[0].hp = state.party[0].max; state.slots = [];
+  offerRoutes();
+}
+// Between fights the 骰魔 picks where to hunt next: two places of this stage, their people on show. The last stage has one entry and no choice: the hunt comes to it.
+function offerRoutes() {
+  const pool = [...CONFIG.routes[state.idx]], out = [];
+  while (out.length < 2 && pool.length) { const r = pool.splice(Math.floor(rng() * pool.length), 1)[0]; out.push({ name: r.name, foes: r.foes.map(k => { const o = k.split('|'); return o[Math.floor(rng() * o.length)]; }) }); }
+  state.routes = out; state.phase = 'route'; state.pick = null; ptrQ.length = 0; events.push({ type: 'routes', names: out.map(r => r.name).join('|') });
+}
+function chooseRoute(n) { const r = state.routes && state.routes[n]; if (state.phase !== 'route' || !r) return; state.place = r.name; state.nextKinds = r.foes; SFX.go(); startFight(); }
+function handleRoute() {
+  while (ptrQ.length) { const [k, x, y] = ptrQ.shift(); if (k !== 'down') continue; const id = hotAt(x, y); if (id && id.startsWith('route')) return chooseRoute(+id.slice(5)); }
+  if (pressed('Digit1')) chooseRoute(0); else if (pressed('Digit2')) chooseRoute(1); else if (pressed('Enter') && state.routes.length === 1) chooseRoute(0);
+}
+function drawRoute() {
+  ctx.fillStyle = 'rgba(10,6,16,0.86)'; ctx.fillRect(0, 0, W, H);
+  const R = state.routes, forced = R.length === 1, n = R.length;
+  textOut(forced ? '你太有名了，討伐隊找上門！' : '接下來去哪裡找人？', W / 2, 74, 34, forced ? '#ff8a7a' : '#f0b541');
+  text(forced ? '這一場躲不掉。' : '選一個地方。打贏後可以從那裡的人裡挑一個：變成牠、控制、或拿骰子。', W / 2, 114, 16, '#e8dcf8');
+  R.forEach((r, i) => { const cx = W / 2 + (i - (n - 1) / 2) * 560, x = cx - 260, m = r.foes.length;
+    box(x, 140, 520, 470, '#2a1e3e', forced ? '#ff8a7a' : '#5a4a7a'); textOut(r.name, cx, 176, 28, '#fff4d0');
+    r.foes.forEach((k, j) => { const F = FORMS[k], fx = cx + (j - (m - 1) / 2) * 168;
+      ctx.save(); ctx.translate(fx, 380); ctx.scale(0.55, 0.55); drawFigure(F.fig, 'idle', 0, 0, 0, true); ctx.restore();
+      textOut(F.name, fx, 404, 19, '#fff4d0'); heartBar(fx - 50, 424, 100, 8, F.hp + (CONFIG.foe_hp_bonus_routine[state.idx] || 0), F.hp + (CONFIG.foe_hp_bonus_routine[state.idx] || 0));
+      F.faces.forEach((f, q) => faceTile(fx - 75 + q * 25, 446, 21, f)); });
+    box(cx - 120, 520, 240, 56, forced ? '#c2413a' : '#3a6a7a', '#1a1026', 'rgba(255,255,255,0.3)'); textOut(forced ? '迎戰（Enter）' : `去這裡（${i + 1}）`, cx, 548, 22, '#fff4e8');
+    hot.push({ x, y: 140, w: 520, h: 470, id: 'route' + i }); });
+  const fame = state.idx, top = CONFIG.routes.length - 1; text('名聲', W / 2 - 40 - top * 15, 652, 16, '#c8b8e8', 'right');
+  for (let q = 0; q < top; q++) { ctx.fillStyle = '#1a1026'; ctx.fillRect(W / 2 - top * 15 + q * 30 - 2, 640, 26, 26); ctx.fillStyle = q < fame ? '#f0b541' : '#4a3a66'; ctx.fillRect(W / 2 - top * 15 + q * 30, 642, 22, 22); }
+  text(forced ? '' : '名聲滿了，討伐隊就會找上門', W / 2, 690, 13, '#8a7aaa');
 }
 const alive = a => a.filter(u => u.hp > 0);
 function startFight() {
-  const kinds = CONFIG.fights[state.idx].map(k => { const o = k.split('|'); return o[Math.floor(rng() * o.length)]; }).map(k => k === 'rival' ? CONFIG.start_forms.find(f => f !== chosenForm) : k); // 'a|b': one of them, by the seed // 'rival' is the starting shell not picked
+  const kinds = state.nextKinds || CONFIG.routes[state.idx][0].foes.map(k => k.split('|')[0]); state.nextKinds = null; state.pick = null; // where the player chose to go (a check script that skips the choice gets the stage's first place)
   state.foes = kinds.map(kind => { const f = unit(kind); f.max = f.hp += (tune.foe_attack_only === 3 ? CONFIG.foe_hp_bonus_routine : tune.foe_attack_only ? CONFIG.foe_hp_bonus_atk : CONFIG.foe_hp_bonus)[state.idx] || 0; f.step = Math.floor(rng() * 6); return f; }); // step: where in its routine it starts (routine mode)
   if (state.carry) { const f = unit(state.carry.kind); f.max = state.carry.max; f.hp = Math.max(state.carry.hp, Math.ceil(f.max * tune.return_hp)); state.foes.push(f); kinds.push(f.kind); state.carry = null; } // the one that ran last fight is back, rested up to at least return_hp of its max
   state.turn = 1; state.fightKinds = [...kinds];
@@ -634,7 +666,7 @@ function nextFight(extra) {
     state.party.forEach(u => { u.down = u.hp <= 0; }); state.party.forEach(u => { if (u.down) u.hp = Math.ceil(u.max * tune.revive_hp); });
     refreshBody(); state.party.forEach(u => { if (!u.down) u.hp = u.max; u.pose = 'idle'; u.deadT = 0; });
   } else state.party.forEach(u => { u.hp = Math.min(u.max, u.hp + tune.heal_between + (extra || 0)); u.pose = 'idle'; });
-  startFight();
+  offerRoutes();
 }
 function handleReward() {
   while (ptrQ.length) {
@@ -764,7 +796,7 @@ function drawBattle() {
   // top bar
   ctx.fillStyle = 'rgba(26,16,38,0.85)'; ctx.fillRect(0, 0, W, 52);
   textOut(TITLE, 24, 26, 28, '#f0b541', 'left');
-  text(`${state.idx + 1} / ${CONFIG.fights.length}`, 120, 26, 18, '#e8dcf8', 'left');
+  text(state.place || '', 120, 26, 18, '#e8dcf8', 'left'); { const top = CONFIG.routes.length - 1; for (let q = 0; q < top; q++) { ctx.fillStyle = '#1a1026'; ctx.fillRect(238 + q * 22, 16, 20, 20); ctx.fillStyle = q < state.idx ? '#f0b541' : '#4a3a66'; ctx.fillRect(240 + q * 22, 18, 16, 16); } } // where we are, and how much of a name the 骰魔 has made
   hot.push({ x: 1180, y: 10, w: 84, h: 32, id: 'help' }); box(1184, 12, 76, 28, '#3a2a56'); text('H 規則', 1222, 26, 14, '#e8dcf8');
   // dice tray: each member's die under its feet
   ctx.fillStyle = '#1a1026'; ctx.fillRect(40, 588, 520, 126); ctx.fillStyle = '#2e5a3a'; ctx.fillRect(43, 591, 514, 120);
@@ -797,6 +829,7 @@ function drawBattle() {
   if (dragging) { const d = state.slots[state.drag.i]; ctx.globalAlpha = 0.9; dieBody(mouse[0] - 30, mouse[1] - 30, 60, d, FORMS[d.kind].color); ctx.globalAlpha = 1; }
   if (state.help) drawHelp();
   if (state.phase === 'reward') drawReward();
+  if (state.phase === 'route') { drawRoute(); if (state.help) drawHelp(); }
 }
 function drawHelp() {
   ctx.fillStyle = 'rgba(10,6,16,0.82)'; ctx.fillRect(0, 0, W, H); box(170, 60, 940, 600, '#2a1e3e', '#f0b541');
@@ -814,10 +847,11 @@ function drawHelp() {
     ['　僧侶・祈福：回血，並清掉那個人身上的毒。　邪教徒・汲取：砍掉幾點血，自己回幾點。', '#ff9ae0'],
     ['　刺客・趁虛：砍到血不滿或身上有毒的人，扣到的血加倍（被護盾擋掉的部分不算）。', '#ff9ae0'],
     ['　弩手・重弩：很痛的一擊，但那顆骰子下一回合要裝填、不能用（敵方弩手射完的下一回合也在裝填）。', '#ff9ae0'],
+    ['每場打完自己選下一個地方去找人，名聲跟著漲；名聲滿了，討伐隊會找上門，那一場躲不掉。', '#9ac8ff'],
     [`打贏後選一個打倒的敵人：變成牠、控制（變成傀儡）、拿骰子。魂格 ${tune.soul_slots} 格；沒帶傀儡時是孤魂：血量上限 +${tune.solo_hp}、多重擲 ${tune.solo_rerolls} 次。`, '#c8a0ff'],
     ['操作：1–4 選骰子 · A S D 打敵人 · Q W E 給隊友 · L 鎖住 · R 重擲 · U 復原 · Enter 結束回合', '#a898c8'],
   ];
-  lines.forEach(([s, c], i) => text(s, 196, 134 + i * 35, 15, c, 'left'));
+  lines.forEach(([s, c], i) => text(s, 196, 132 + i * 33, 15, c, 'left'));
   text('按 H 或點一下關閉', W / 2, 636, 14, '#8a7aaa');
 }
 function drawReward() {
@@ -855,6 +889,7 @@ function drawReward() {
 function tryUse(i, hitU) { if (!hitU) return; const d = state.slots[i]; if (d.m === 'AOE' && hitU[0] === 'foe') return useDie(i, 'foe', hitU[1]); useDie(i, hitU[0], hitU[1]); }
 function handlePlay() {
   if (state.phase === 'reward') return handleReward();
+  if (state.phase === 'route') { if (pressed('KeyH')) state.help = !state.help; if (state.help) { while (ptrQ.length) if (ptrQ.shift()[0] === 'down') state.help = false; return; } return handleRoute(); }
   if (pressed('KeyH')) state.help = !state.help;
   while (ptrQ.length) {
     const [kind, x, y] = ptrQ.shift();
@@ -908,8 +943,8 @@ function endCard(title, col, hint) {
 const scenes = {
   figures: {
     update(dt) { state.t += dt; },
-    draw() { ctx.drawImage(BG, 0, 0, W, H); Object.keys(FORMS).forEach((k, i) => { const x = 70 + i * 127; drawFigure(FORMS[k].fig, 'idle', 0, x, 420, i > 1); textOut(FORMS[k].name, x, 460, 22, '#fff4d0');
-      FORMS[k].faces.forEach((f, j) => faceTile(x - 57 + j * 19, 484, 16, f)); }); },
+    draw() { ctx.drawImage(BG, 0, 0, W, H); Object.keys(FORMS).forEach((k, i) => { const x = 52 + i * 98; drawFigure(FORMS[k].fig, 'idle', 0, x, 420, i > 1); textOut(FORMS[k].name, x, 460, 18, '#fff4d0');
+      FORMS[k].faces.forEach((f, j) => faceTile(x - 45 + j * 15, 484, 12, f)); }); },
   },
   title: {
     update() {
@@ -922,7 +957,7 @@ const scenes = {
     draw() {
       ctx.drawImage(BG, 0, 0, W, H); ctx.fillStyle = 'rgba(20,10,30,0.55)'; ctx.fillRect(0, 0, W, H);
       textOut(TITLE, W / 2, 116, 92, '#f0b541');
-      text('你是一顆會附身的骰子。打倒來討伐你的人，換進牠的身體，或把牠變成傀儡。', W / 2, 196, 20, '#f4ecd8');
+      text('你是一顆會附身的骰子。去找人下手，換進牠的身體，或把牠變成傀儡。鬧出名了，討伐隊就會找上門。', W / 2, 196, 20, '#f4ecd8');
       text('基準版：戰鬥先照 Slice & Dice 式的隊伍規則，之後再一項一項改', W / 2, 226, 14, '#a898c8');
       const b = Math.floor(state.t * 2.2) % 2, F = FORMS[chosenForm];
       drawFigure(F.fig, 'idle', b, 420, 470, false); drawFigure('grunt', 'idle', (b + 1) % 2, 270, 470, false); drawFigure('shield', 'idle', b, 900, 470, true); drawFigure('berserker', 'idle', (b + 1) % 2, 1050, 470, true);
@@ -931,7 +966,7 @@ const scenes = {
         box(x, 500, 184, 36, on ? '#f0b541' : '#3a2a56', '#1a1026'); text(FORMS[id].name, x + 92, 518, 19, on ? '#1a1026' : '#e8dcf8', 'center', true); hot.push({ x, y: 500, w: 184, h: 36, id: 'form' + id }); });
       F.faces.forEach((f, i) => faceTile(W / 2 - 129 + i * 44, 552, 36, f));
       hot.push({ x: 400, y: 606, w: 480, h: 56, id: 'start' }); box(400, 606, 480, 56, Math.floor(state.t * 2) % 2 ? '#e8534a' : '#c2413a', '#1a1026', '#ff8a7a');
-      textOut(`開始：連戰 ${CONFIG.fights.length} 場（Enter）`, W / 2, 635, 24, '#fff4e8');
+      textOut(`開始（Enter）`, W / 2, 635, 24, '#fff4e8');
       CONTROLS.forEach((c, i) => text(c, W / 2, 684 + i * 20, 13, '#a898c8'));
       if (innerHeight > innerWidth) textOut('手機請橫放，畫面會比較大', W / 2, 260, 24, '#9ae0e0');
     },
