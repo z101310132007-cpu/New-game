@@ -547,6 +547,7 @@ function canTarget(d, side, k) {
 }
 // Using a die acts at once: a foe killed now never gets to do what it showed.
 function useDie(i, side, k) {
+  lastTap = [-1, -1]; // a click that spends a die on someone is not a click to look at them: no aim lines
   const d = state.slots[i], u = d && state.party[d.owner];
   if (d && d.m === 'LOAD') return deny('這顆在裝填');
   if (state.phase !== 'plan' || !d || d.used || u.hp <= 0) return deny();
