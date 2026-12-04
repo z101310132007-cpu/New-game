@@ -472,7 +472,7 @@ function startFight() {
   const kinds = state.nextKinds || CONFIG.routes[state.idx][0].foes.map(k => k.split('|')[0]); state.nextKinds = null; state.pick = null; // where the player chose to go (a check script that skips the choice gets the stage's first place)
   state.foes = kinds.map(kind => { const f = unit(kind); f.max = f.hp += (tune.foe_attack_only === 3 ? CONFIG.foe_hp_bonus_routine : tune.foe_attack_only ? CONFIG.foe_hp_bonus_atk : CONFIG.foe_hp_bonus)[state.idx] || 0; f.step = Math.floor(rng() * 6); return f; }); // step: where in its routine it starts (routine mode)
   if (state.carry) { const f = unit(state.carry.kind); f.max = state.carry.max; f.hp = Math.max(state.carry.hp, Math.ceil(f.max * tune.return_hp)); state.foes.push(f); kinds.push(f.kind); state.carry = null; } // the one that ran last fight is back, rested up to at least return_hp of its max
-  state.turn = 1; state.fightKinds = [...kinds];
+  state.turn = 1; state.fightKinds = [...kinds]; mouse = [-1, -1]; lastTap = [-1, -1]; // the tap that picked the place must not count as pointing at whoever stands there (it drew their aim lines)
   newTurn();
   events.push({ type: 'fight', foes: kinds.join('+') });
 }
