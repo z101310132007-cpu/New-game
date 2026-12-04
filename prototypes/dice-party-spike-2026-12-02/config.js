@@ -16,6 +16,7 @@ window.CONFIG = {
   foe_attack_only: { value: 3, min: 0, max: 3, step: 1 }, // 0 = foes guard allies, mend and flee; 1 = foes only ever strike; 2 = foes strike, or shield an ally about to strike (no mending, no fleeing)
   return_hp:    { value: 0.5, min: 0, max: 1, step: 0.1 }, // a foe that fled comes back with at least this share of its max hp
   body_aim:     { value: 0.4, min: 0, max: 1, step: 0.05 }, // chance a foe's single-target blow picks the 骰魔 while puppets stand
+  poison_decay: { value: 0, min: 0, max: 1, step: 1 }, // 1 = poison loses a layer each time it bites (毒 2 bites 2 then 1); 0 = it stays until the fight ends
   rerolls:      { value: 2, min: 0, max: 4, step: 1 },  // free rethrows of the dice not locked, before any die is used
   full_heal:    { value: 1, min: 0, max: 1, step: 1 },  // 1 = after each fight the standing are mended to full and a broken puppet comes back (heal_between / skip_heal unused); 0 = the old trickle
   revive_hp:    { value: 0.5, min: 0.1, max: 1, step: 0.1 }, // with full_heal: the share of its max a broken puppet comes back with
@@ -35,7 +36,7 @@ window.CONFIG = {
     grunt:     { name: '小卒',   fig: 'grunt',     color: '#a8c880', hp: 4, faces: ['DMG1', 'DMG1', 'DMG2', 'SHD1', 'SHD2', 'BLANK'] },
     berserker: { name: '狂戰士', fig: 'berserker', color: '#e09a70', hp: 7, faces: ['DMG4', 'DMG3', 'DMG2', 'AOE2', 'BLANK', 'BLANK'] },
     shield:    { name: '盾兵',   fig: 'shield',    color: '#a8b8d0', hp: 9, faces: ['SHD3T', 'SHD2T', 'SHD2', 'DMG2', 'DMG1', 'BLANK'] }, // T = 挑釁: this shield also draws every single-target blow onto whoever holds it, this turn
-    trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'HEAL2', 'DMG3', 'BLANK'] },
+    trickster: { name: '騙子',   fig: 'trickster', color: '#b890d8', hp: 5, faces: ['DMG2', 'AOE1', 'HEAL2', 'PSN1', 'DMG3', 'BLANK'] }, // PSN n = 毒: n more layers on one foe; each layer costs a hit point at the end of every turn, shields or not, until the fight ends
   },
   // foe_attack_only 3 (套路): a foe does not throw its die; it walks the six faces in this order, turn after turn (indices into faces).
   routine: { sword: [0, 4, 1, 3, 2], fist: [0, 2, 4, 1, 3], grunt: [0, 2, 3, 1, 2], berserker: [2, 1, 3, 0], shield: [1, 3, 4, 0, 3], trickster: [0, 2, 1, 4, 3] }, // a routine may repeat or leave out faces: one that guards never guards twice running
